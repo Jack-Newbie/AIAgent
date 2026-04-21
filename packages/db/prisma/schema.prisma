@@ -1,0 +1,215 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id              String            @id @default(cuid())
+  email           String            @unique
+  password        String
+  username        String            @unique
+  avatar          String?
+  emailVerified   Boolean           @default(false)
+  emailType       EmailType
+  // API Token 加密存储
+  apiToken        String?
+  apiTokenIv      String?           // 加密IV
+  // 用户状态
+  status          UserStatus        @default(ACTIVE)
+  bannedAt        DateTime?         // 封禁时间
+  bannedReason    String?           // 封禁原因
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  submissions     Submission[]
+  likes           Like[]
+  comments        Comment[]
+  notifications   Notification[]
+  textToImageData TextToImageData[]
+  conversations   Conversation[]    @relation("UserConversations")
+  messages        Message[]
+}
+
+enum EmailType {
+  QQ
+  EDU
+}
+
+enum UserStatus {
+  ACTIVE    // 正常
+  BANNED    // 封禁
+  SUSPENDED // 暂停
+}
+
+model VerificationCode {
+  id        String   @id @default(cuid())
+  email     String
+  code      String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([email])
+}
+
+model Contest {
+  id          String         @id @default(cuid())
+  title       String
+  description String
+  coverImage  String?
+  startAt     DateTime
+  endAt       DateTime
+  status      ContestStatus  @default(DRAFT)
+  tracks      Track[]
+  createdAt   DateTime       @default(now())
+}
+
+model Track {
+  id            String        @id @default(cuid())
+  contestId     String
+  contest       Contest       @relation(fields: [contestId], references: [id])
+  title         String
+  description   String
+  difyWorkflowId String
+  submissions   Submission[]
+}
+
+model Submission {
+  id        String           @id @default(cuid())
+  userId    String
+  user      User             @relation(fields: [userId], references: [id])
+  trackId   String
+  track     Track            @relation(fields: [trackId], references: [id])
+  prompt    String
+  imageUrl  String
+  status    SubmissionStatus @default(PENDING)
+  likes     Like[]
+  comments  Comment[]
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+}
+
+model Like {
+  userId       String
+  submissionId String
+  user         User       @relation(fields: [userId], references: [id])
+  submission   Submission @relation(fields: [submissionId], references: [id])
+
+  @@id([userId, submissionId])
+}
+
+model Comment {
+  id           String     @id @default(cuid())
+  userId       String
+  submissionId String
+  parentId     String?    // 回复的评论ID，null表示顶级评论
+  content      String
+  user         User       @relation(fields: [userId], references: [id])
+  submission   Submission @relation(fields: [submissionId], references: [id])
+  parent       Comment?   @relation("CommentReplies", fields: [parentId], references: [id])
+  replies      Comment[]  @relation("CommentReplies")
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  @@index([submissionId])
+  @@index([parentId])
+}
+
+enum ContestStatus {
+  DRAFT
+  ACTIVE
+  ENDED
+}
+
+enum SubmissionStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum AdminRole {
+  SUPER_ADMIN
+  ADMIN
+}
+
+model Admin {
+  id        String    @id @default(cuid())
+  email     String    @unique
+  password  String
+  role      AdminRole @default(ADMIN)
+  createdAt DateTime  @default(now())
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  type      NotificationType @default(SYSTEM)
+  title     String
+  content   String
+  isRead    Boolean  @default(false)
+  link      String?  // 点击跳转链接
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([userId, isRead])
+}
+
+enum NotificationType {
+  SYSTEM      // 系统通知
+  COMMENT     // 评论通知
+  LIKE        // 点赞通知
+  FOLLOW      // 关注通知
+  SUBMISSION  // 作品审核通知
+}
+
+model TextToImageData {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  prompt    String
+  imageUrl  String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@index([createdAt])
+}
+
+model Conversation {
+  id          String    @id @default(cuid())
+  userId      String
+  user        User      @relation("UserConversations", fields: [userId], references: [id])
+  title       String    @default("新对话")
+  messages    Message[]
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([userId])
+  @@index([userId, updatedAt])
+}
+
+model Message {
+  id              String       @id @default(cuid())
+  userId          String?
+  conversationId  String
+  conversation    Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user            User?        @relation(fields: [userId], references: [id])
+  role            MessageRole
+  content         String
+  images          String[]     @default([])
+  duration        String?
+  createdAt       DateTime     @default(now())
+
+  @@index([conversationId])
+  @@index([conversationId, createdAt])
+  @@index([userId])
+}
+
+enum MessageRole {
+  USER
+  ASSISTANT
+}

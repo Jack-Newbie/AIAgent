@@ -1,0 +1,1027 @@
+import { Hono } from 'hono';
+import { z } from 'zod';
+import { getCookie } from 'hono/cookie';
+import bcrypt from 'bcryptjs';
+import { prisma, AdminRole } from '@repo/db';
+import { createAccessToken, createRefreshToken } from '../utils/jwt';
+import { setRefreshToken, getRefreshToken, deleteRefreshToken } from '../utils/redis';
+
+interface AdminUser {
+    id: string;
+    email: string;
+    role: string;
+}
+
+const admin = new Hono();
+
+const ADMIN_REFRESH_TOKEN_COOKIE_KEY = 'admin_refresh_token';
+const ADMIN_ACCESS_TOKEN_COOKIE_KEY = 'admin_access_token';
+
+function createAdminAuthCookies(accessToken: string, refreshToken: string, isProduction: boolean) {
+    // 注意：access_token 不设置 HttpOnly，因为前端需要读取它来检查登录状态
+    const secureFlag = isProduction ? '; Secure' : '';
+    const refreshCookieOptions = `HttpOnly; SameSite=Lax; Path=/; Max-Age=${7 * 24 * 60 * 60}${secureFlag}`;
+    const accessCookieOptions = `SameSite=Lax; Path=/; Max-Age=${15 * 60}${secureFlag}`;
+    return [
+        `${ADMIN_ACCESS_TOKEN_COOKIE_KEY}=${accessToken}; ${accessCookieOptions}`,
+        `${ADMIN_REFRESH_TOKEN_COOKIE_KEY}=${refreshToken}; ${refreshCookieOptions}`,
+    ];
+}
+
+function clearAdminAuthCookies(isProduction: boolean) {
+    const secureFlag = isProduction ? '; Secure' : '';
+    return [
+        `${ADMIN_ACCESS_TOKEN_COOKIE_KEY}=; SameSite=Lax; Path=/; Max-Age=0${secureFlag}`,
+        `${ADMIN_REFRESH_TOKEN_COOKIE_KEY}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureFlag}`,
+    ];
+}
+
+const loginSchema = z.object({
+    email: z.string().email(),
+    password: z.string(),
+});
+
+const refreshSchema = z.object({
+    refreshToken: z.string(),
+});
+
+const reviewSchema = z.object({
+    status: z.enum(['APPROVED', 'REJECTED']),
+    reason: z.string().optional(),
+});
+
+const createAdminSchema = z.object({
+    email: z.string().email(),
+    password: z.string().min(8).max(32),
+    role: z.enum(['SUPER_ADMIN', 'ADMIN']),
+});
+
+const authMiddleware = async (c: any, next: any) => {
+    let token: string | undefined;
+    const authHeader = c.req.header('Authorization');
+
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+        token = authHeader.slice(7);
+    } else {
+        token = getCookie(c, ADMIN_ACCESS_TOKEN_COOKIE_KEY);
+    }
+
+    if (!token) {
+        return c.json({ error: '未授权' }, 401);
+    }
+
+    try {
+        const { verifyAccessToken } = await import('../utils/jwt');
+        const payload = await verifyAccessToken(token);
+        if (!payload) {
+            return c.json({ error: '无效的令牌' }, 401);
+        }
+
+        const adminUser = await prisma.admin.findUnique({
+            where: { id: payload.sub },
+        });
+
+        if (!adminUser) {
+            return c.json({ error: '管理员不存在' }, 401);
+        }
+
+        c.set('admin', adminUser as { id: string; email: string; role: string });
+        await next();
+    } catch (error) {
+        return c.json({ error: '无效的令牌' }, 401);
+    }
+};
+
+const superAdminMiddleware = async (c: any, next: any) => {
+    const admin = (c as any).get('admin') as AdminUser;
+    if (admin.role !== 'SUPER_ADMIN') {
+        return c.json({ error: '权限不足，需要超级管理员权限' }, 403);
+    }
+    await next();
+};
+
+admin.post('/auth/login', async (c) => {
+    try {
+        const body = await c.req.json();
+        const { email, password } = loginSchema.parse(body);
+
+        const adminUser = await prisma.admin.findUnique({ where: { email } });
+        if (!adminUser) {
+            return c.json({ error: '邮箱或密码错误' }, 401);
+        }
+
+        const isPasswordValid = await bcrypt.compare(password, adminUser.password);
+        if (!isPasswordValid) {
+            return c.json({ error: '邮箱或密码错误' }, 401);
+        }
+
+        const accessToken = await createAccessToken(adminUser.id, adminUser.email);
+        const refreshToken = await createRefreshToken(adminUser.id);
+        await setRefreshToken(adminUser.id, refreshToken);
+
+        const isProduction = process.env.NODE_ENV === 'production';
+        const cookies = createAdminAuthCookies(accessToken, refreshToken, isProduction);
+        // 使用 append 设置多个 cookie
+        cookies.forEach((cookie, index) => {
+            c.header('Set-Cookie', cookie, { append: index > 0 });
+        });
+
+        return c.json({
+            message: '登录成功',
+            admin: {
+                id: adminUser.id,
+                email: adminUser.email,
+                role: adminUser.role,
+            },
+        });
+    } catch (error) {
+        if (error instanceof z.ZodError) {
+            return c.json({ error: '参数错误', details: error.errors }, 400);
+        }
+        console.error('Admin login error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.post('/auth/refresh', async (c) => {
+    try {
+        const cookieRefreshToken = getCookie(c, ADMIN_REFRESH_TOKEN_COOKIE_KEY);
+        let refreshToken: string | undefined;
+
+        if (cookieRefreshToken) {
+            refreshToken = cookieRefreshToken;
+        } else {
+            // 尝试从请求体获取 refreshToken
+            try {
+                const body = await c.req.json();
+                refreshToken = body.refreshToken;
+            } catch {
+                // 请求体为空或不是 JSON，忽略错误
+                refreshToken = undefined;
+            }
+        }
+
+        if (!refreshToken) {
+            return c.json({ error: '缺少刷新令牌' }, 400);
+        }
+
+        const { verifyRefreshToken } = await import('../utils/jwt');
+        const payload = await verifyRefreshToken(refreshToken);
+
+        if (!payload) {
+            return c.json({ error: '无效的刷新令牌' }, 401);
+        }
+
+        const adminUser = await prisma.admin.findUnique({
+            where: { id: payload.sub },
+        });
+
+        if (!adminUser) {
+            return c.json({ error: '管理员不存在' }, 401);
+        }
+
+        const storedToken = await getRefreshToken(adminUser.id);
+        if (storedToken !== refreshToken) {
+            return c.json({ error: '刷新令牌已被使用或失效' }, 401);
+        }
+
+        const newAccessToken = await createAccessToken(adminUser.id, adminUser.email);
+        const newRefreshToken = await createRefreshToken(adminUser.id);
+        await setRefreshToken(adminUser.id, newRefreshToken);
+
+        const isProduction = process.env.NODE_ENV === 'production';
+        const cookies = createAdminAuthCookies(newAccessToken, newRefreshToken, isProduction);
+        // 使用 append 设置多个 cookie
+        cookies.forEach((cookie, index) => {
+            c.header('Set-Cookie', cookie, { append: index > 0 });
+        });
+
+        return c.json({
+            admin: {
+                id: adminUser.id,
+                email: adminUser.email,
+                role: adminUser.role,
+            },
+        });
+    } catch (error) {
+        if (error instanceof z.ZodError) {
+            return c.json({ error: '参数错误', details: error.errors }, 400);
+        }
+        console.error('Admin refresh error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.post('/auth/logout', async (c) => {
+    try {
+        const cookieRefreshToken = getCookie(c, ADMIN_REFRESH_TOKEN_COOKIE_KEY);
+        let refreshToken: string | undefined;
+
+        if (cookieRefreshToken) {
+            refreshToken = cookieRefreshToken;
+        } else {
+            try {
+                const body = await c.req.json();
+                refreshToken = body.refreshToken;
+            } catch {
+                refreshToken = undefined;
+            }
+        }
+
+        if (refreshToken) {
+            const { verifyRefreshToken } = await import('../utils/jwt');
+            const payload = await verifyRefreshToken(refreshToken);
+            if (payload) {
+                await deleteRefreshToken(payload.sub);
+            }
+        }
+
+        const isProduction = process.env.NODE_ENV === 'production';
+        const cookies = clearAdminAuthCookies(isProduction);
+        cookies.forEach((cookie, index) => {
+            c.header('Set-Cookie', cookie, { append: index > 0 });
+        });
+
+        return c.json({ message: '登出成功' });
+    } catch (error) {
+        if (error instanceof z.ZodError) {
+            return c.json({ error: '参数错误', details: error.errors }, 400);
+        }
+        console.error('Admin logout error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.get('/auth/me', async (c) => {
+    try {
+        let token: string | undefined;
+        const authHeader = c.req.header('Authorization');
+
+        if (authHeader && authHeader.startsWith('Bearer ')) {
+            token = authHeader.slice(7);
+        } else {
+            token = getCookie(c, ADMIN_ACCESS_TOKEN_COOKIE_KEY);
+        }
+
+        if (!token) {
+            return c.json({ error: '未授权，请先登录' }, 401);
+        }
+
+        const { verifyAccessToken } = await import('../utils/jwt');
+        const payload = await verifyAccessToken(token);
+
+        if (!payload) {
+            return c.json({ error: '无效或过期的令牌' }, 401);
+        }
+
+        const adminUser = await prisma.admin.findUnique({
+            where: { id: payload.sub },
+            select: {
+                id: true,
+                email: true,
+                role: true,
+                createdAt: true,
+            },
+        });
+
+        if (!adminUser) {
+            return c.json({ error: '管理员不存在' }, 404);
+        }
+
+        return c.json({ admin: adminUser });
+    } catch (error) {
+        console.error('Get admin me error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.get('/stats', authMiddleware, async (c) => {
+    try {
+        const now = new Date();
+        const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+
+        const [
+            totalUsers,
+            newUsersThisMonth,
+            pendingSubmissions,
+            approvedSubmissions,
+            totalSubmissions,
+            recentReviews,
+        ] = await Promise.all([
+            prisma.user.count(),
+            prisma.user.count({
+                where: { createdAt: { gte: startOfMonth } },
+            }),
+            prisma.submission.count({
+                where: { status: 'PENDING' },
+            }),
+            prisma.submission.count({
+                where: { status: 'APPROVED' },
+            }),
+            prisma.submission.count(),
+            prisma.submission.findMany({
+                where: {
+                    status: { in: ['APPROVED', 'REJECTED'] },
+                },
+                orderBy: { createdAt: 'desc' },
+                take: 10,
+                include: {
+                    user: { select: { username: true } },
+                },
+            }),
+        ]);
+
+        const reviewLogs = recentReviews.map((s) => ({
+            id: s.id,
+            username: s.user.username,
+            status: s.status,
+            createdAt: s.createdAt,
+        }));
+
+        return c.json({
+            stats: {
+                totalUsers,
+                newUsersThisMonth,
+                pendingSubmissions,
+                approvedSubmissions,
+                totalSubmissions,
+            },
+            reviewLogs,
+        });
+    } catch (error) {
+        console.error('Get stats error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.get('/users', authMiddleware, async (c) => {
+    try {
+        const page = parseInt(c.req.query('page') || '1');
+        const pageSize = parseInt(c.req.query('pageSize') || '20');
+        const search = c.req.query('search') || '';
+
+        const where = search
+            ? {
+                  OR: [
+                      { email: { contains: search, mode: 'insensitive' as const } },
+                      { username: { contains: search, mode: 'insensitive' as const } },
+                  ],
+              }
+            : {};
+
+        const [users, total] = await Promise.all([
+            prisma.user.findMany({
+                where,
+                skip: (page - 1) * pageSize,
+                take: pageSize,
+                orderBy: { createdAt: 'desc' },
+                select: {
+                    id: true,
+                    email: true,
+                    username: true,
+                    avatar: true,
+                    emailVerified: true,
+                    emailType: true,
+                    createdAt: true,
+                    apiToken: true,
+                    _count: {
+                        select: { submissions: true },
+                    },
+                },
+            }),
+            prisma.user.count({ where }),
+        ]);
+
+        // 脱敏处理 apiToken
+        const maskedUsers = users.map(user => {
+            const token = user.apiToken;
+            let maskedToken: string | null = null;
+            if (token && token.trim() !== '') {
+                maskedToken = token.slice(0, 4) + '****';
+            }
+            return {
+                ...user,
+                apiToken: maskedToken,
+            };
+        });
+
+        return c.json({
+            users: maskedUsers,
+            pagination: {
+                page,
+                pageSize,
+                total,
+                totalPages: Math.ceil(total / pageSize),
+            },
+        });
+    } catch (error) {
+        console.error('Get users error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.patch('/users/:id/ban', authMiddleware, superAdminMiddleware, async (c) => {
+    try {
+        const userId = c.req.param('id');
+        const body = await c.req.json();
+        const { banned, reason } = z.object({
+            banned: z.boolean(),
+            reason: z.string().optional(),
+        }).parse(body);
+
+        // 检查用户是否存在
+        const user = await prisma.user.findUnique({
+            where: { id: userId },
+            select: { id: true, status: true, username: true },
+        });
+
+        if (!user) {
+            return c.json({ error: '用户不存在' }, 404);
+        }
+
+        // 不能封禁自己
+        const currentAdmin = (c as any).get('admin') as AdminUser;
+        if (userId === currentAdmin.id) {
+            return c.json({ error: '不能封禁自己' }, 400);
+        }
+
+        // 更新用户状态（软删除/封禁）
+        const updatedUser = await prisma.user.update({
+            where: { id: userId },
+            data: {
+                status: banned ? 'BANNED' : 'ACTIVE',
+                bannedAt: banned ? new Date() : null,
+                bannedReason: banned ? reason : null,
+            },
+            select: {
+                id: true,
+                username: true,
+                status: true,
+                bannedAt: true,
+                bannedReason: true,
+            },
+        });
+
+        // 发送封禁/解封通知给用户
+        await prisma.notification.create({
+            data: {
+                userId: userId,
+                type: 'SYSTEM',
+                title: banned ? '账号已被封禁' : '账号已解封',
+                content: banned
+                    ? `您的账号已被封禁${reason ? `，原因：${reason}` : ''}。如有疑问请联系客服。`
+                    : '您的账号已解封，欢迎回来！',
+            },
+        });
+
+        return c.json({
+            message: banned ? '用户已封禁' : '用户已解封',
+            user: updatedUser,
+        });
+    } catch (error) {
+        if (error instanceof z.ZodError) {
+            return c.json({ error: '参数错误', details: error.errors }, 400);
+        }
+        console.error('Ban user error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.get('/submissions', authMiddleware, async (c) => {
+    try {
+        const page = parseInt(c.req.query('page') || '1');
+        const pageSize = parseInt(c.req.query('pageSize') || '20');
+        const status = c.req.query('status') as string | undefined;
+        const trackId = c.req.query('trackId') as string | undefined;
+
+        const where: any = {};
+        if (status) where.status = status;
+        if (trackId) where.trackId = trackId;
+
+        const [submissions, total] = await Promise.all([
+            prisma.submission.findMany({
+                where,
+                skip: (page - 1) * pageSize,
+                take: pageSize,
+                orderBy: { createdAt: 'desc' },
+                include: {
+                    user: { select: { id: true, username: true, email: true } },
+                    track: { select: { id: true, title: true } },
+                },
+            }),
+            prisma.submission.count({ where }),
+        ]);
+
+        return c.json({
+            submissions,
+            pagination: {
+                page,
+                pageSize,
+                total,
+                totalPages: Math.ceil(total / pageSize),
+            },
+        });
+    } catch (error) {
+        console.error('Get submissions error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.patch('/submissions/:id/review', authMiddleware, async (c) => {
+    try {
+        const submissionId = c.req.param('id');
+        const body = await c.req.json();
+        const { status, reason } = reviewSchema.parse(body);
+        const admin = (c as any).get('admin') as AdminUser;
+
+        const submission = await prisma.submission.findUnique({
+            where: { id: submissionId },
+            include: { user: true },
+        });
+
+        if (!submission) {
+            return c.json({ error: '作品不存在' }, 404);
+        }
+
+        if (submission.status !== 'PENDING') {
+            return c.json({ error: '该作品已经审核过了' }, 400);
+        }
+
+        await prisma.submission.update({
+            where: { id: submissionId },
+            data: { status },
+        });
+
+        const notificationContent =
+            status === 'APPROVED'
+                ? `恭喜！你的作品已通过审核并发布到社区`
+                : `很遗憾，你的作品未通过审核${reason ? `，原因：${reason}` : ''}`;
+
+        await prisma.notification.create({
+            data: {
+                userId: submission.userId,
+                type: 'SUBMISSION',
+                title: status === 'APPROVED' ? '作品审核通过' : '作品审核未通过',
+                content: notificationContent,
+            },
+        });
+
+        return c.json({
+            message: status === 'APPROVED' ? '审核通过' : '审核已拒绝',
+            submission: {
+                id: submission.id,
+                status,
+                reviewedBy: admin.email,
+                reviewedAt: new Date(),
+            },
+        });
+    } catch (error) {
+        if (error instanceof z.ZodError) {
+            return c.json({ error: '参数错误', details: error.errors }, 400);
+        }
+        console.error('Review submission error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.get('/contests', authMiddleware, async (c) => {
+    try {
+        const contests = await prisma.contest.findMany({
+            orderBy: { createdAt: 'desc' },
+            include: {
+                tracks: true,
+                _count: {
+                    select: { tracks: true },
+                },
+            },
+        });
+
+        return c.json({ contests });
+    } catch (error) {
+        console.error('Get contests error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.get('/admins', authMiddleware, superAdminMiddleware, async (c) => {
+    try {
+        const admins = await prisma.admin.findMany({
+            orderBy: { createdAt: 'desc' },
+            select: {
+                id: true,
+                email: true,
+                role: true,
+                createdAt: true,
+            },
+        });
+
+        return c.json({ admins });
+    } catch (error) {
+        console.error('Get admins error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.post('/admins', authMiddleware, superAdminMiddleware, async (c) => {
+    try {
+        const body = await c.req.json();
+        const { email, password, role } = createAdminSchema.parse(body);
+
+        const existingAdmin = await prisma.admin.findUnique({ where: { email } });
+        if (existingAdmin) {
+            return c.json({ error: '该邮箱已被使用' }, 400);
+        }
+
+        const hashedPassword = await bcrypt.hash(password, 12);
+
+        const newAdmin = await prisma.admin.create({
+            data: {
+                email,
+                password: hashedPassword,
+                role: role as AdminRole,
+            },
+            select: {
+                id: true,
+                email: true,
+                role: true,
+                createdAt: true,
+            },
+        });
+
+        return c.json({
+            message: '管理员创建成功',
+            admin: newAdmin,
+        });
+    } catch (error) {
+        if (error instanceof z.ZodError) {
+            return c.json({ error: '参数错误', details: error.errors }, 400);
+        }
+        console.error('Create admin error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.delete('/admins/:id', authMiddleware, superAdminMiddleware, async (c) => {
+    try {
+        const adminId = c.req.param('id');
+        const currentAdmin = (c as any).get('admin') as AdminUser;
+
+        if (adminId === currentAdmin.id) {
+            return c.json({ error: '不能删除自己' }, 400);
+        }
+
+        await prisma.admin.delete({ where: { id: adminId } });
+
+        return c.json({ message: '管理员已删除' });
+    } catch (error) {
+        console.error('Delete admin error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.patch('/admins/:id/promote', authMiddleware, async (c) => {
+    try {
+        const adminId = c.req.param('id');
+
+        const targetAdmin = await prisma.admin.findUnique({
+            where: { id: adminId },
+            select: { id: true, role: true, email: true },
+        });
+
+        if (!targetAdmin) {
+            return c.json({ error: '管理员不存在' }, 404);
+        }
+
+        if (targetAdmin.role === 'SUPER_ADMIN') {
+            return c.json({ error: '已是最高等级' }, 400);
+        }
+
+        const updatedAdmin = await prisma.admin.update({
+            where: { id: adminId },
+            data: { role: 'SUPER_ADMIN' },
+            select: {
+                id: true,
+                email: true,
+                role: true,
+                createdAt: true,
+            },
+        });
+
+        return c.json({
+            message: '管理员已提升为超级管理员',
+            admin: updatedAdmin,
+        });
+    } catch (error) {
+        console.error('Promote admin error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.patch('/admins/:id/demote', authMiddleware, async (c) => {
+    try {
+        const adminId = c.req.param('id');
+
+        const targetAdmin = await prisma.admin.findUnique({
+            where: { id: adminId },
+            select: { id: true, role: true, email: true },
+        });
+
+        if (!targetAdmin) {
+            return c.json({ error: '管理员不存在' }, 404);
+        }
+
+        if (targetAdmin.role === 'ADMIN') {
+            return c.json({ error: '已是最低等级' }, 400);
+        }
+
+        const updatedAdmin = await prisma.admin.update({
+            where: { id: adminId },
+            data: { role: 'ADMIN' },
+            select: {
+                id: true,
+                email: true,
+                role: true,
+                createdAt: true,
+            },
+        });
+
+        return c.json({
+            message: '管理员已降级为普通管理员',
+            admin: updatedAdmin,
+        });
+    } catch (error) {
+        console.error('Demote admin error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.get('/comments', authMiddleware, async (c) => {
+    try {
+        const page = parseInt(c.req.query('page') || '1');
+        const pageSize = parseInt(c.req.query('pageSize') || '20');
+        const submissionId = c.req.query('submissionId');
+
+        const where = submissionId ? { submissionId } : {};
+
+        const [comments, total] = await Promise.all([
+            prisma.comment.findMany({
+                where,
+                skip: (page - 1) * pageSize,
+                take: pageSize,
+                orderBy: { createdAt: 'desc' },
+                include: {
+                    user: { select: { id: true, username: true } },
+                    submission: { select: { id: true, imageUrl: true, prompt: true } },
+                },
+            }),
+            prisma.comment.count({ where }),
+        ]);
+
+        return c.json({
+            comments,
+            pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
+        });
+    } catch (error) {
+        console.error('Get comments error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.delete('/comments/:id', authMiddleware, async (c) => {
+    try {
+        const commentId = c.req.param('id');
+        const comment = await prisma.comment.findUnique({ where: { id: commentId } });
+        if (!comment) return c.json({ error: '评论不存在' }, 404);
+        await prisma.comment.delete({ where: { id: commentId } });
+        return c.json({ message: '评论已删除' });
+    } catch (error) {
+        console.error('Delete comment error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.get('/community-stats', authMiddleware, async (c) => {
+    try {
+        const [totalComments, totalLikes, totalApprovedSubmissions] = await Promise.all([
+            prisma.comment.count(),
+            prisma.like.count(),
+            prisma.submission.count({ where: { status: 'APPROVED' } }),
+        ]);
+        return c.json({ totalComments, totalLikes, totalApprovedSubmissions });
+    } catch (error) {
+        console.error('Get community stats error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+// 文生图数据管理
+const textToImageSchema = z.object({
+    userId: z.string(),
+    prompt: z.string().min(1),
+    imageUrl: z.string().url(),
+});
+
+const updateTextToImageSchema = z.object({
+    prompt: z.string().min(1).optional(),
+    imageUrl: z.string().url().optional(),
+});
+
+admin.get('/text-to-image', authMiddleware, async (c) => {
+    try {
+        const page = parseInt(c.req.query('page') || '1');
+        const pageSize = parseInt(c.req.query('pageSize') || '20');
+        const search = c.req.query('search') || '';
+        const sortBy = c.req.query('sortBy') || 'createdAt';
+        const sortOrder = c.req.query('sortOrder') || 'desc';
+
+        const where = search
+            ? {
+                  OR: [
+                      { prompt: { contains: search, mode: 'insensitive' as const } },
+                      { user: { username: { contains: search, mode: 'insensitive' as const } } },
+                      { user: { email: { contains: search, mode: 'insensitive' as const } } },
+                  ],
+              }
+            : {};
+
+        const [data, total] = await Promise.all([
+            prisma.textToImageData.findMany({
+                where,
+                skip: (page - 1) * pageSize,
+                take: pageSize,
+                orderBy: { [sortBy]: sortOrder },
+                include: {
+                    user: {
+                        select: {
+                            id: true,
+                            username: true,
+                            email: true,
+                            avatar: true,
+                        },
+                    },
+                },
+            }),
+            prisma.textToImageData.count({ where }),
+        ]);
+
+        return c.json({
+            data,
+            pagination: {
+                page,
+                pageSize,
+                total,
+                totalPages: Math.ceil(total / pageSize),
+            },
+        });
+    } catch (error) {
+        console.error('Get text-to-image data error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.get('/text-to-image/:id', authMiddleware, async (c) => {
+    try {
+        const id = c.req.param('id');
+        const record = await prisma.textToImageData.findUnique({
+            where: { id },
+            include: {
+                user: {
+                    select: {
+                        id: true,
+                        username: true,
+                        email: true,
+                        avatar: true,
+                    },
+                },
+            },
+        });
+
+        if (!record) {
+            return c.json({ error: '记录不存在' }, 404);
+        }
+
+        return c.json({ data: record });
+    } catch (error) {
+        console.error('Get text-to-image detail error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.post('/text-to-image', authMiddleware, async (c) => {
+    try {
+        const body = await c.req.json();
+        const { userId, prompt, imageUrl } = textToImageSchema.parse(body);
+
+        // 验证用户是否存在
+        const user = await prisma.user.findUnique({ where: { id: userId } });
+        if (!user) {
+            return c.json({ error: '用户不存在' }, 400);
+        }
+
+        const record = await prisma.textToImageData.create({
+            data: {
+                userId,
+                prompt,
+                imageUrl,
+            },
+            include: {
+                user: {
+                    select: {
+                        id: true,
+                        username: true,
+                        email: true,
+                        avatar: true,
+                    },
+                },
+            },
+        });
+
+        return c.json({ message: '创建成功', data: record }, 201);
+    } catch (error) {
+        if (error instanceof z.ZodError) {
+            return c.json({ error: '参数错误', details: error.errors }, 400);
+        }
+        console.error('Create text-to-image error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.post('/text-to-image/batch-delete', authMiddleware, async (c) => {
+    try {
+        const body = await c.req.json();
+        const { ids } = z.object({
+            ids: z.array(z.string()).min(1),
+        }).parse(body);
+
+        await prisma.textToImageData.deleteMany({
+            where: {
+                id: { in: ids },
+            },
+        });
+
+        return c.json({ message: `成功删除 ${ids.length} 条记录` });
+    } catch (error) {
+        if (error instanceof z.ZodError) {
+            return c.json({ error: '参数错误', details: error.errors }, 400);
+        }
+        console.error('Batch delete text-to-image error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.patch('/text-to-image/:id', authMiddleware, async (c) => {
+    try {
+        const id = c.req.param('id');
+        const body = await c.req.json();
+        const { prompt, imageUrl } = updateTextToImageSchema.parse(body);
+
+        const existing = await prisma.textToImageData.findUnique({ where: { id } });
+        if (!existing) {
+            return c.json({ error: '记录不存在' }, 404);
+        }
+
+        const record = await prisma.textToImageData.update({
+            where: { id },
+            data: {
+                ...(prompt && { prompt }),
+                ...(imageUrl && { imageUrl }),
+            },
+            include: {
+                user: {
+                    select: {
+                        id: true,
+                        username: true,
+                        email: true,
+                        avatar: true,
+                    },
+                },
+            },
+        });
+
+        return c.json({ message: '更新成功', data: record });
+    } catch (error) {
+        if (error instanceof z.ZodError) {
+            return c.json({ error: '参数错误', details: error.errors }, 400);
+        }
+        console.error('Update text-to-image error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+admin.delete('/text-to-image/:id', authMiddleware, async (c) => {
+    try {
+        const id = c.req.param('id');
+        const existing = await prisma.textToImageData.findUnique({ where: { id } });
+        if (!existing) {
+            return c.json({ error: '记录不存在' }, 404);
+        }
+
+        await prisma.textToImageData.delete({ where: { id } });
+        return c.json({ message: '删除成功' });
+    } catch (error) {
+        console.error('Delete text-to-image error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+export default admin;

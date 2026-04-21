@@ -1,0 +1,35 @@
+{
+    "name": "@repo/api",
+    "version": "0.0.1",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "dev": "node --import tsx src/index.ts",
+        "build": "tsc",
+        "lint": "eslint src/",
+        "start": "node dist/index.js",
+        "test": "vitest run",
+        "test:watch": "vitest"
+    },
+    "dependencies": {
+        "@aws-sdk/client-s3": "^3.1032.0",
+        "@aws-sdk/s3-request-presigner": "^3.1032.0",
+        "@hono/node-server": "^1.11.0",
+        "@repo/db": "workspace:*",
+        "@repo/shared": "workspace:*",
+        "ali-oss": "^6.23.0",
+        "bcryptjs": "^2.4.3",
+        "dotenv": "^16.4.0",
+        "hono": "^4.2.0",
+        "ioredis": "^5.3.0",
+        "jose": "^6.2.2",
+        "zod": "^3.22.0"
+    },
+    "devDependencies": {
+        "@types/bcryptjs": "^2.4.6",
+        "@types/node": "^20.11.0",
+        "tsx": "^4.7.0",
+        "typescript": "^5.4.0",
+        "vitest": "^1.4.0"
+    }
+}

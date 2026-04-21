@@ -1,0 +1,33 @@
+node_modules/
+dist/
+.next/
+.turbo/
+.env
+.env.local
+.env.*.local
+*.log
+.DS_Store
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+*.iml
+.nyc_output/
+coverage/
+admin_page.html
+
+# 忽略构建产物和缓存
+apps/*/.next/
+apps/*/out/
+apps/*/.turbo/
+apps/*/dist/
+apps/*/tsconfig.tsbuildinfo
+
+# 忽略上传文件
+packages/api/uploads/
+
+# 忽略临时文件
+*.tmp
+*.temp
+.cache/
