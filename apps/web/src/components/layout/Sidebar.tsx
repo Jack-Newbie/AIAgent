@@ -272,17 +272,6 @@ export function Sidebar({ onNewChat, onSelectConversation, currentConversationId
               </div>
               <span className='text-sm font-medium'>创作者社区</span>
             </Button>
-
-            <Button
-              variant='ghost'
-              className='w-full justify-start gap-3 h-11 rounded-xl transition-all duration-200 hover:bg-[#f8fafc]'
-              onClick={() => router.push('/image-editor')}
-            >
-              <div className='flex h-5 w-5 items-center justify-center rounded-md bg-[#f59e0b]'>
-                <ImageIcon className='h-3 w-3 text-white' />
-              </div>
-              <span className='text-sm font-medium'>图像编辑器</span>
-            </Button>
           </div>
 
           <div className='mx-4 my-3 h-px bg-[#e2e8f0]' />
@@ -393,13 +382,6 @@ export function Sidebar({ onNewChat, onSelectConversation, currentConversationId
             aria-label='创作者社区'
           >
             <Users className='h-5 w-5 text-[#1e293b]' />
-          </button>
-          <button
-            className='flex h-10 w-10 items-center justify-center rounded-xl hover:bg-[#f1f5f9] transition-colors'
-            onClick={() => router.push('/image-editor')}
-            aria-label='图像编辑器'
-          >
-            <ImageIcon className='h-5 w-5 text-[#f59e0b]' />
           </button>
           <div className='mt-auto pb-4'>
             <button
