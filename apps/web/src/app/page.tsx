@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui/button';
-import { Send, ChevronDown, Upload, CheckCircle2, Plus, Mic, User, AlertCircle } from 'lucide-react';
+import { Send, ChevronDown, Upload, CheckCircle2, Plus, Mic, User, AlertCircle, Image as ImageIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { AppHeader, Sidebar } from '@/components/layout';
 import { safeLocalStorage } from '@/lib/error-handler';
@@ -452,29 +452,39 @@ export default function HomePage() {
                                   }}
                                 />
                                 <div className='absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/40 to-transparent p-3'>
-                                  <Button
-                                    size='sm'
-                                    className={cn(
-                                      'w-full gap-2 rounded-full text-xs',
-                                      publishedImages.has(img)
-                                        ? 'bg-green-500 hover:bg-green-600 text-white'
-                                        : 'bg-white/90 text-[#1e293b] hover:bg-white'
-                                    )}
-                                    onClick={() => handlePublishToCommunity(img)}
-                                    disabled={publishedImages.has(img)}
-                                  >
-                                    {publishedImages.has(img) ? (
-                                      <>
-                                        <CheckCircle2 className='h-3 w-3' />
-                                        已发布
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Upload className='h-3 w-3' />
-                                        发布到社区
-                                      </>
-                                    )}
-                                  </Button>
+                                  <div className='flex gap-2'>
+                                    <Button
+                                      size='sm'
+                                      className='flex-1 gap-2 rounded-full text-xs bg-white/90 text-[#1e293b] hover:bg-white'
+                                      onClick={() => router.push(`/image-editor?imageUrl=${encodeURIComponent(img)}&returnUrl=${encodeURIComponent('/')}`)}
+                                    >
+                                      <ImageIcon className='h-3 w-3' />
+                                      编辑
+                                    </Button>
+                                    <Button
+                                      size='sm'
+                                      className={cn(
+                                        'flex-1 gap-2 rounded-full text-xs',
+                                        publishedImages.has(img)
+                                          ? 'bg-green-500 hover:bg-green-600 text-white'
+                                          : 'bg-white/90 text-[#1e293b] hover:bg-white'
+                                      )}
+                                      onClick={() => handlePublishToCommunity(img)}
+                                      disabled={publishedImages.has(img)}
+                                    >
+                                      {publishedImages.has(img) ? (
+                                        <>
+                                          <CheckCircle2 className='h-3 w-3' />
+                                          已发布
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Upload className='h-3 w-3' />
+                                          发布
+                                        </>
+                                      )}
+                                    </Button>
+                                  </div>
                                 </div>
                               </div>
                             ))}

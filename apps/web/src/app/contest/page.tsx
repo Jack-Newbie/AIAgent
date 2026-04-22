@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
-import { Send, ChevronDown, Upload, CheckCircle2, Download, ZoomIn, X, ZoomOut, RotateCcw } from 'lucide-react';
+import { Send, ChevronDown, Upload, CheckCircle2, Download, ZoomIn, X, ZoomOut, RotateCcw, Image as ImageIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { AppHeader, Sidebar } from '@/components/layout';
 import ReactMarkdown from 'react-markdown';
@@ -577,6 +577,17 @@ export default function ContestPage() {
                                       <Download className='h-3 w-3' />
                                     )}
                                     下载
+                                  </Button>
+
+                                  {/* 编辑按钮 */}
+                                  <Button
+                                    size='sm'
+                                    variant='secondary'
+                                    className='flex-1 gap-1.5 rounded-full text-xs bg-white/90 text-[#1e293b] hover:bg-white'
+                                    onClick={(e) => { e.stopPropagation(); router.push(`/image-editor?imageUrl=${encodeURIComponent(img)}&returnUrl=${encodeURIComponent('/contest')}`); }}
+                                  >
+                                    <ImageIcon className='h-3 w-3' />
+                                    编辑
                                   </Button>
 
                                   {/* 发布按钮 */}
