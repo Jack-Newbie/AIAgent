@@ -72,15 +72,17 @@ analytics.get('/overview', authMiddleware(), async (c) => {
         const dailyStats = [];
         for (let i = 6; i >= 0; i--) {
             const date = new Date(now.getTime() - i * 24 * 60 * 60 * 1000);
-            const startOfDay = new Date(date.setHours(0, 0, 0, 0));
-            const endOfDay = new Date(date.setHours(23, 59, 59, 999));
+            const dayStart = new Date(date);
+            dayStart.setHours(0, 0, 0, 0);
+            const dayEnd = new Date(date);
+            dayEnd.setHours(23, 59, 59, 999);
 
             const daySubmissions = await prisma.submission.count({
                 where: {
                     userId,
                     createdAt: {
-                        gte: startOfDay,
-                        lte: endOfDay,
+                        gte: dayStart,
+                        lte: dayEnd,
                     },
                 },
             });
@@ -92,14 +94,14 @@ analytics.get('/overview', authMiddleware(), async (c) => {
                 where: {
                     submissionId: { in: submissionIds },
                     createdAt: {
-                        gte: startOfDay,
-                        lte: endOfDay,
+                        gte: dayStart,
+                        lte: dayEnd,
                     },
                 },
             });
 
             dailyStats.push({
-                date: startOfDay.toISOString().split('T')[0],
+                date: dayStart.toISOString().split('T')[0],
                 submissions: daySubmissions,
                 likes: dayLikes,
                 comments: dayComments,
@@ -201,8 +203,10 @@ analytics.get('/engagement', authMiddleware(), async (c) => {
         const engagementTrend = [];
         for (let i = 0; i < days; i++) {
             const date = new Date(startDate.getTime() + i * 24 * 60 * 60 * 1000);
-            const startOfDay = new Date(date.setHours(0, 0, 0, 0));
-            const endOfDay = new Date(date.setHours(23, 59, 59, 999));
+            const dayStart = new Date(date);
+            dayStart.setHours(0, 0, 0, 0);
+            const dayEnd = new Date(date);
+            dayEnd.setHours(23, 59, 59, 999);
 
             // Like模型没有createdAt字段
             const likes = 0;
@@ -211,14 +215,14 @@ analytics.get('/engagement', authMiddleware(), async (c) => {
                 where: {
                     submissionId: { in: submissionIds },
                     createdAt: {
-                        gte: startOfDay,
-                        lte: endOfDay,
+                        gte: dayStart,
+                        lte: dayEnd,
                     },
                 },
             });
 
             engagementTrend.push({
-                date: startOfDay.toISOString().split('T')[0],
+                date: dayStart.toISOString().split('T')[0],
                 likes,
                 comments,
                 total: likes + comments,
@@ -274,7 +278,7 @@ analytics.get('/engagement', authMiddleware(), async (c) => {
 analytics.get('/leaderboard', async (c) => {
     try {
         const period = c.req.query('period') || 'month'; // week, month, all
-        const limit = parseInt(c.req.query('limit') || '10');
+        const limit = Math.max(1, Math.min(50, parseInt(c.req.query('limit') || '10')));
 
         let startDate: Date;
         const now = new Date();
@@ -292,58 +296,60 @@ analytics.get('/leaderboard', async (c) => {
                 break;
         }
 
-        // 获取活跃用户及其作品
-        const creators = await prisma.user.findMany({
+        // 使用聚合查询一次性获取所有创作者数据，避免 N+1 查询
+        const creatorsWithStats = await prisma.user.findMany({
             where: {
                 status: 'ACTIVE',
+                submissions: {
+                    some: {
+                        createdAt: { gte: startDate },
+                    },
+                },
             },
             select: {
                 id: true,
                 username: true,
                 avatar: true,
+                submissions: {
+                    where: {
+                        createdAt: { gte: startDate },
+                    },
+                    select: {
+                        id: true,
+                        _count: {
+                            select: { likes: true },
+                        },
+                    },
+                },
             },
-            take: 50, // 先获取较多用户，然后排序
+            take: 100,
         });
 
-        // 计算每个创作者的总获赞数
-        const rankedCreators = [];
-        for (const creator of creators) {
-            const submissions = await prisma.submission.findMany({
-                where: {
-                    userId: creator.id,
-                    createdAt: { gte: startDate },
-                },
-                select: {
-                    id: true,
-                },
-            });
-
-            const submissionIds = submissions.map(s => s.id);
-            const totalLikes = await prisma.like.count({
-                where: {
-                    submissionId: { in: submissionIds },
-                },
-            });
-
-            rankedCreators.push({
-                id: creator.id,
-                username: creator.username,
-                avatar: creator.avatar,
-                submissionsCount: submissions.length,
-                totalLikes,
-            });
-        }
-
-        // 排序并限制数量
-        rankedCreators.sort((a, b) => b.totalLikes - a.totalLikes);
-        const topCreators = rankedCreators.slice(0, limit).map((creator, index) => ({
-            rank: index + 1,
-            ...creator,
-        }));
+        // 在内存中计算总点赞数并排序
+        const rankedCreators = creatorsWithStats
+            .map((creator) => {
+                const totalLikes = creator.submissions.reduce(
+                    (sum, s) => sum + s._count.likes,
+                    0
+                );
+                return {
+                    id: creator.id,
+                    username: creator.username,
+                    avatar: creator.avatar,
+                    submissionsCount: creator.submissions.length,
+                    totalLikes,
+                };
+            })
+            .sort((a, b) => b.totalLikes - a.totalLikes)
+            .slice(0, limit)
+            .map((creator, index) => ({
+                rank: index + 1,
+                ...creator,
+            }));
 
         return c.json({
             period,
-            creators: topCreators,
+            creators: rankedCreators,
         });
     } catch (error) {
         console.error('Get leaderboard error:', error);

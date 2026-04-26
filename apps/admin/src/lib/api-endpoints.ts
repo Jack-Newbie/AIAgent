@@ -23,6 +23,13 @@ export const API_ENDPOINTS = {
         DELETE: (id: string) => `/admin/text-to-image/${id}`,
         BATCH_DELETE: '/admin/text-to-image/batch-delete',
     },
+    TRACKS: {
+        LIST: '/admin/tracks',
+        DETAIL: (id: string) => `/admin/tracks/${id}`,
+        UPDATE_CONFIG: (id: string) => `/admin/tracks/${id}/config`,
+        TEST: (id: string) => `/admin/tracks/${id}/test`,
+        BATCH_UPDATE: '/admin/tracks/batch-update',
+    },
 } as const;
 
 export type APIEndpoint = typeof API_ENDPOINTS;

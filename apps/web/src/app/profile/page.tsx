@@ -418,7 +418,7 @@ export default function ProfilePage() {
                                         API Token 设置
                                     </CardTitle>
                                     <CardDescription>
-                                        配置你的中转站 API Key，用于 Dify 工作流调用
+                                        配置你的中转站 API Key，用于 Gemini 多模态功能调用
                                     </CardDescription>
                                 </CardHeader>
                                 <CardContent className="space-y-4">
@@ -473,7 +473,7 @@ export default function ProfilePage() {
                                             </button>
                                         </div>
                                         <p className="text-xs text-[#94a3b8]">
-                                            Token 将被安全存储，仅用于 Dify 工作流调用中转服务
+                                            Token 将被安全存储，仅用于 Gemini 中转服务调用
                                         </p>
                                     </div>
 

@@ -1,58 +1,63 @@
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || '/api';
 
+const DEFAULT_TIMEOUT = 120000;
+
 interface ApiError {
     error: string;
     details?: unknown;
+    code?: string;
+    message?: string;
 }
 
-interface GenerateProgress {
-    progress: number;
-    message: string;
+async function fetchWithTimeout(
+    url: string,
+    options: RequestInit & { timeout?: number } = {}
+): Promise<Response> {
+    const { timeout = DEFAULT_TIMEOUT, ...fetchOptions } = options;
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeout);
+
+    try {
+        const response = await fetch(url, {
+            ...fetchOptions,
+            signal: controller.signal,
+        });
+        clearTimeout(timeoutId);
+        return response;
+    } catch (error) {
+        clearTimeout(timeoutId);
+        if (error instanceof Error && error.name === 'AbortError') {
+            throw new Error(`请求超时（${timeout / 1000}秒），请稍后重试`);
+        }
+        throw error;
+    }
 }
 
-interface GenerateResult {
-    type: 'result';
-    images: string[];
-    prompt: string;
-    trackId: string;
-    submissionId?: string;
-}
-
-// Dify Chat Types
-interface ChatMessage {
-    id: string;
-    role: 'user' | 'assistant';
-    content: string;
-    images?: string[];
-    timestamp: Date;
-    duration?: string;
-}
-
-interface DifyStreamEvent {
-    event: 'message' | 'agent_message' | 'agent_thought' | 'tool_call' | 'tool_output' | 'message_end' | 'error';
-    message_id?: string;
-    conversation_id?: string;
-    answer?: string;
-    metadata?: {
-        usage?: {
-            prompt_tokens: number;
-            completion_tokens: number;
-            total_tokens: number;
-        };
-    };
-    image_urls?: string[];
+async function parseErrorResponse(response: Response): Promise<ApiError> {
+    try {
+        const text = await response.text();
+        try {
+            return JSON.parse(text);
+        } catch {
+            return { error: text || '请求失败' };
+        }
+    } catch {
+        return { error: '无法读取响应内容' };
+    }
 }
 
 async function handleResponse<T>(response: Response): Promise<T> {
-    const data = await response.json();
     if (!response.ok) {
-        // 处理 401 未授权错误
+        const data = await parseErrorResponse(response);
         if (response.status === 401) {
-            throw new Error((data as ApiError).error || 'Unauthorized: 请先登录');
+            throw new Error(data.error || 'Unauthorized: 请先登录');
         }
-        throw new Error((data as ApiError).error || 'API Error');
+        const error = new Error(data.error || `API Error (${response.status})`);
+        (error as Error & { code?: string }).code = data.code;
+        throw error;
     }
-    return data as T;
+    return response.json();
 }
 
 export const api = {
@@ -127,69 +132,6 @@ export const api = {
                 credentials: 'include',
             });
             return handleResponse(response);
-        },
-    },
-
-    generate: {
-        async start(
-            trackId: string,
-            prompt: string,
-            onProgress: (data: GenerateProgress) => void,
-            onResult: (data: GenerateResult) => void,
-            signal?: AbortSignal
-        ): Promise<void> {
-            const response = await fetch(`${API_BASE_URL}/generate`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                credentials: 'include',
-                body: JSON.stringify({ trackId, prompt }),
-                signal,
-            });
-
-            if (!response.ok) {
-                const data = await response.json();
-                throw new Error(data.error || 'Generation failed');
-            }
-
-            const reader = response.body?.getReader();
-            const decoder = new TextDecoder();
-            let buffer = '';
-
-            if (!reader) {
-                throw new Error('No response body');
-            }
-
-            try {
-                while (true) {
-                    const { done, value } = await reader.read();
-                    if (done) break;
-
-                    buffer += decoder.decode(value, { stream: true });
-                    const lines = buffer.split('\n');
-                    buffer = lines.pop() || '';
-
-                    for (const line of lines) {
-                        if (line.startsWith('data: ')) {
-                            try {
-                                const data = JSON.parse(line.slice(6));
-                                if (data.type === 'result') {
-                                    onResult(data as GenerateResult);
-                                    return;
-                                } else {
-                                    onProgress(data as GenerateProgress);
-                                }
-                            } catch (e) {
-                            }
-                        }
-                    }
-                }
-            } catch (e) {
-                if (e instanceof Error && e.name === 'AbortError') {
-                    throw e;
-                }
-            }
         },
     },
 
@@ -310,122 +252,6 @@ export const api = {
         },
     },
 
-    chat: {
-        async sendMessage(
-            message: string,
-            conversationId: string | null,
-            onChunk: (chunk: { content?: string; images?: string[]; conversationId?: string }) => void,
-            onComplete: (result: { content: string; images: string[]; conversationId: string; messageId: string }) => void,
-            onError: (error: string) => void,
-            signal?: AbortSignal
-        ): Promise<void> {
-            const response = await fetch(`${API_BASE_URL}/chat`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                credentials: 'include',
-                body: JSON.stringify({
-                    message,
-                    conversation_id: conversationId,
-                }),
-                signal,
-            });
-
-            if (!response.ok) {
-                let data: { code?: string; message?: string; error?: string } = {};
-                try {
-                    const text = await response.text();
-                    try {
-                        data = JSON.parse(text);
-                    } catch {
-                    }
-                } catch {
-                }
-                if (data.code === 'API_TOKEN_REQUIRED' || response.status === 403) {
-                    const error = new Error(data.message || data.error || '请先配置 API Token');
-                    (error as Error & { code: string }).code = 'API_TOKEN_REQUIRED';
-                    throw error;
-                }
-                throw new Error(data.error || 'Chat request failed');
-            }
-
-            const reader = response.body?.getReader();
-            const decoder = new TextDecoder();
-            let buffer = '';
-            let fullContent = '';
-            let finalConversationId = conversationId || '';
-            let messageId = '';
-            let imageUrls: string[] = [];
-
-            if (!reader) {
-                throw new Error('No response body');
-            }
-
-            try {
-                while (true) {
-                    const { done, value } = await reader.read();
-                    if (done) break;
-
-                    buffer += decoder.decode(value, { stream: true });
-                    const lines = buffer.split('\n');
-                    buffer = lines.pop() || '';
-
-                    for (const line of lines) {
-                        if (line.startsWith('data: ')) {
-                            try {
-                                const data: DifyStreamEvent = JSON.parse(line.slice(6));
-
-                                if (data.event === 'error') {
-                                    onError('Stream error occurred');
-                                    return;
-                                }
-
-                                if (data.conversation_id) {
-                                    finalConversationId = data.conversation_id;
-                                }
-
-                                if (data.message_id) {
-                                    messageId = data.message_id;
-                                }
-
-                                if (data.image_urls && data.image_urls.length > 0) {
-                                    imageUrls = data.image_urls;
-                                }
-
-                                if (data.answer) {
-                                    fullContent += data.answer;
-                                    onChunk({
-                                        content: data.answer,
-                                        images: imageUrls,
-                                        conversationId: finalConversationId,
-                                    });
-                                }
-
-                                if (data.event === 'message_end') {
-                                    onComplete({
-                                        content: fullContent,
-                                        images: imageUrls,
-                                        conversationId: finalConversationId,
-                                        messageId,
-                                    });
-                                    return;
-                                }
-                            } catch (e) {
-                                // 忽略解析错误
-                            }
-                        }
-                    }
-                }
-            } catch (e) {
-                if (e instanceof Error && e.name === 'AbortError') {
-                    throw e;
-                }
-                onError(e instanceof Error ? e.message : 'Unknown error');
-            }
-        },
-    },
-
     // 用户令牌管理
     user: {
         // 获取脱敏令牌
@@ -518,6 +344,7 @@ export const api = {
             conversation: {
                 id: string;
                 title: string;
+                trackId: string | null;
                 messages: Array<{
                     id: string;
                     role: string;
@@ -701,6 +528,32 @@ export const api = {
         },
     },
 
+    // 赛道管理
+    tracks: {
+        // 获取所有可用赛道列表
+        getList: async (): Promise<{
+            tracks: Array<{
+                id: string;
+                title: string;
+                description: string;
+                contestId: string;
+                contest: {
+                    id: string;
+                    title: string;
+                };
+                channelKey: string | null;
+                baseUrl: string | null;
+                model: string | null;
+                hasDedicatedToken: boolean;
+            }>;
+        }> => {
+            const response = await fetch(`${API_BASE_URL}/tracks`, {
+                credentials: 'include',
+            });
+            return handleResponse(response);
+        },
+    },
+
     // 文件上传
     upload: {
         // 获取预签名上传URL
@@ -747,6 +600,183 @@ export const api = {
                 credentials: 'include',
             });
             return handleResponse(response);
+        },
+    },
+
+    // Gemini 文生图聊天
+    gemini: {
+        // 发送消息
+        sendMessage: async (
+            prompt: string,
+            conversationId: string | null,
+            messages: Array<{
+                role: 'user' | 'assistant';
+                content: string;
+                images?: string[];
+            }> = [],
+            signal?: AbortSignal,
+            timeout: number = DEFAULT_TIMEOUT,
+            trackId?: string | null // 赛道 ID
+        ): Promise<{
+            content: string;
+            images: string[];
+            conversation_id: string;
+            message_id: string;
+            track_id?: string | null;
+        }> => {
+            const response = await fetchWithTimeout(
+                `${API_BASE_URL}/gemini/chat`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    credentials: 'include',
+                    body: JSON.stringify({
+                        conversation_id: conversationId,
+                        track_id: trackId,
+                        messages,
+                        prompt,
+                    }),
+                    signal,
+                    timeout,
+                }
+            );
+
+            if (!response.ok) {
+                const data = await parseErrorResponse(response);
+                if (data.code === 'API_TOKEN_REQUIRED' || response.status === 403) {
+                    const error = new Error(data.message || data.error || '请先配置 API Token');
+                    (error as Error & { code?: string }).code = 'API_TOKEN_REQUIRED';
+                    throw error;
+                }
+                throw new Error(data.error || 'Gemini 请求失败');
+            }
+
+            return response.json();
+        },
+
+        // 流式发送消息
+        sendMessageStream: async (
+            prompt: string,
+            conversationId: string | null,
+            messages: Array<{
+                role: 'user' | 'assistant';
+                content: string;
+                images?: string[];
+            }> = [],
+            onChunk: (data: { content?: string; image?: string }) => void,
+            onComplete: (data: { content: string; images: string[]; conversation_id: string; message_id: string; track_id?: string | null }) => void,
+            onError: (error: string) => void,
+            signal?: AbortSignal,
+            timeout: number = DEFAULT_TIMEOUT,
+            trackId?: string | null // 赛道 ID
+        ): Promise<void> => {
+            const response = await fetchWithTimeout(
+                `${API_BASE_URL}/gemini/chat/stream`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    credentials: 'include',
+                    body: JSON.stringify({
+                        conversation_id: conversationId,
+                        track_id: trackId,
+                        messages,
+                        prompt,
+                    }),
+                    signal,
+                    timeout,
+                }
+            );
+
+            if (!response.ok) {
+                const data = await parseErrorResponse(response);
+                if (data.code === 'API_TOKEN_REQUIRED' || response.status === 403) {
+                    const error = new Error(data.message || data.error || '请先配置 API Token');
+                    (error as Error & { code?: string }).code = 'API_TOKEN_REQUIRED';
+                    throw error;
+                }
+                throw new Error(data.error || 'Gemini 请求失败');
+            }
+
+            const reader = response.body?.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            let fullContent = '';
+            let generatedImages: string[] = [];
+            let finalConversationId = conversationId || '';
+            let finalTrackId: string | null = trackId || null;
+            let messageId = '';
+
+            if (!reader) {
+                throw new Error('No response body');
+            }
+
+            try {
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+
+                    buffer += decoder.decode(value, { stream: true });
+                    const lines = buffer.split('\n');
+                    buffer = lines.pop() || '';
+
+                    for (const line of lines) {
+                        if (line.startsWith('data: ')) {
+                            try {
+                                const data = JSON.parse(line.slice(6));
+
+                                if (data.event === 'error') {
+                                    onError(data.error || 'Stream error occurred');
+                                    return;
+                                }
+
+                                if (data.conversation_id) {
+                                    finalConversationId = data.conversation_id;
+                                }
+
+                                if (data.track_id !== undefined) {
+                                    finalTrackId = data.track_id;
+                                }
+
+                                if (data.message_id) {
+                                    messageId = data.message_id;
+                                }
+
+                                if (data.content) {
+                                    fullContent += data.content;
+                                    onChunk({ content: data.content });
+                                }
+
+                                if (data.image) {
+                                    generatedImages.push(data.image);
+                                    onChunk({ image: data.image });
+                                }
+
+                                if (data.event === 'message_end') {
+                                    onComplete({
+                                        content: fullContent,
+                                        images: generatedImages,
+                                        conversation_id: finalConversationId,
+                                        message_id: messageId,
+                                        track_id: finalTrackId,
+                                    });
+                                    return;
+                                }
+                            } catch (e) {
+                                console.warn('Failed to parse SSE data:', e);
+                            }
+                        }
+                    }
+                }
+            } catch (e) {
+                if (e instanceof Error && e.name === 'AbortError') {
+                    throw e;
+                }
+                onError(e instanceof Error ? e.message : 'Unknown error');
+            }
         },
     },
 };

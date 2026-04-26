@@ -3,13 +3,11 @@ import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { serve } from '@hono/node-server';
 import authRoute from './routes/auth';
-import generateRoute from './routes/generate';
 import submissionsRoute from './routes/submissions';
 import communityRoute from './routes/community';
 import adminRoute from './routes/admin';
 import userRoute from './routes/user';
 import textToImageRoute from './routes/text-to-image';
-import chatRoute from './routes/chat';
 import notificationsRoute from './routes/notifications';
 import uploadRoute from './routes/upload';
 import searchRoute from './routes/search';
@@ -33,7 +31,6 @@ app.get('/', (c) => c.json({ message: 'Image Contest API', status: 'ok' }));
 app.get('/health', (c) => c.json({ status: 'healthy' }));
 
 app.route('/auth', authRoute);
-app.route('/generate', generateRoute);
 app.route('/submissions', submissionsRoute);
 app.route('/community', communityRoute);
 
@@ -59,10 +56,46 @@ contests.get('/:id/tracks', async (c) => {
 contests.get('/:id', (c) => c.json({ message: 'contest detail endpoint' }));
 app.route('/contests', contests);
 
+// 公开赛道列表接口 - 获取所有启用的赛道（用于前端赛道选择）
+app.get('/tracks', async (c) => {
+    const { prisma } = await import('@repo/db');
+    try {
+        const tracks = await prisma.track.findMany({
+            where: { isActive: true },
+            include: {
+                contest: {
+                    select: {
+                        id: true,
+                        title: true,
+                    },
+                },
+            },
+            orderBy: { createdAt: 'desc' },
+        });
+
+        return c.json({
+            tracks: tracks.map(track => ({
+                id: track.id,
+                title: track.title,
+                description: track.description,
+                contestId: track.contestId,
+                contest: track.contest,
+                // 包含渠道配置信息（不含敏感信息如apiToken）
+                channelKey: track.channelKey,
+                baseUrl: track.baseUrl,
+                model: track.model,
+                hasDedicatedToken: !!track.apiToken,
+            })),
+        });
+    } catch (error) {
+        console.error('[API] Get tracks error:', error);
+        return c.json({ error: '获取赛道列表失败' }, 500);
+    }
+});
+
 app.route('/admin', adminRoute);
 app.route('/user', userRoute);
 app.route('/text-to-image', textToImageRoute);
-app.route('/chat', chatRoute);
 app.route('/notifications', notificationsRoute);
 app.route('/upload', uploadRoute);
 app.route('/search', searchRoute);

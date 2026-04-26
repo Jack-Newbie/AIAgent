@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { prisma } from '@repo/db';
+import { prisma, Prisma } from '@repo/db';
 import { authMiddleware } from '../utils/jwt';
 
 const notifications = new Hono();
@@ -14,8 +14,8 @@ notifications.get('/', authMiddleware(), async (c) => {
         const type = c.req.query('type') as string | undefined;
         const unreadOnly = c.req.query('unreadOnly') === 'true';
 
-        const where: any = { userId };
-        if (type) where.type = type;
+        const where: Prisma.NotificationWhereInput = { userId };
+        if (type) where.type = type as Prisma.NotificationWhereInput['type'];
         if (unreadOnly) where.isRead = false;
 
         const [notificationsList, total, unreadCount] = await Promise.all([

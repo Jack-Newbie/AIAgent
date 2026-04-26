@@ -3,6 +3,27 @@ import { z } from 'zod';
 import { prisma } from '@repo/db';
 import { authMiddleware } from '../utils/jwt';
 
+interface SearchResults {
+    submissions?: {
+        data: unknown[];
+        pagination: {
+            page: number;
+            pageSize: number;
+            total: number;
+            totalPages: number;
+        };
+    };
+    users?: {
+        data: unknown[];
+        pagination: {
+            page: number;
+            pageSize: number;
+            total: number;
+            totalPages: number;
+        };
+    };
+}
+
 const search = new Hono();
 
 // 搜索内容
@@ -10,8 +31,8 @@ search.get('/', async (c) => {
     try {
         const query = c.req.query('q') || '';
         const type = c.req.query('type') || 'all'; // all, submissions, users
-        const page = parseInt(c.req.query('page') || '1');
-        const pageSize = parseInt(c.req.query('pageSize') || '20');
+        const page = Math.max(1, parseInt(c.req.query('page') || '1'));
+        const pageSize = Math.max(1, Math.min(100, parseInt(c.req.query('pageSize') || '20')));
 
         if (!query.trim() || query.length < 2) {
             return c.json({ error: '搜索关键词至少需要2个字符' }, 400);
@@ -20,7 +41,7 @@ search.get('/', async (c) => {
         const searchTerm = query.trim();
         const skip = (page - 1) * pageSize;
 
-        let results: any = {};
+        const results: SearchResults = {};
 
         // 搜索作品
         if (type === 'all' || type === 'submissions') {
@@ -92,10 +113,7 @@ search.get('/', async (c) => {
                 prisma.user.findMany({
                     where: {
                         status: 'ACTIVE',
-                        OR: [
-                            { username: { contains: searchTerm, mode: 'insensitive' } },
-                            { email: { contains: searchTerm, mode: 'insensitive' } },
-                        ],
+                        username: { contains: searchTerm, mode: 'insensitive' },
                     },
                     skip: type === 'users' ? skip : 0,
                     take: type === 'users' ? pageSize : 5, // all 类型只返回前5个用户
@@ -115,10 +133,7 @@ search.get('/', async (c) => {
                 prisma.user.count({
                     where: {
                         status: 'ACTIVE',
-                        OR: [
-                            { username: { contains: searchTerm, mode: 'insensitive' } },
-                            { email: { contains: searchTerm, mode: 'insensitive' } },
-                        ],
+                        username: { contains: searchTerm, mode: 'insensitive' },
                     },
                 }),
             ]);

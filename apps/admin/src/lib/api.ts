@@ -31,6 +31,23 @@ async function fetchWithCredentials(url: string, options: RequestInit = {}, sign
     return response;
 }
 
+// 通用 API 请求函数
+export async function fetchApi(url: string, options: RequestInit = {}) {
+    try {
+        const response = await fetchWithCredentials(url, options);
+        const data = await response.json();
+        
+        if (!response.ok) {
+            return { error: data.error || `请求失败: ${response.status}` };
+        }
+        
+        return data;
+    } catch (error) {
+        console.error('API request error:', error);
+        return { error: '网络请求失败，请检查API服务是否运行' };
+    }
+}
+
 async function refreshAccessToken(signal?: AbortSignal): Promise<boolean> {
     try {
         const response = await fetch(`${API_BASE_URL}${API_ENDPOINTS.AUTH.REFRESH}`, {

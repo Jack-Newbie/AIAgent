@@ -8,21 +8,31 @@ export function middleware(request: NextRequest) {
     const { pathname } = request.nextUrl;
     const token = request.cookies.get('access_token')?.value;
 
+    let response: NextResponse;
+
     if (pathname === '/login' || pathname === '/register') {
         if (token) {
-            return NextResponse.redirect(new URL('/contest', request.url));
+            response = NextResponse.redirect(new URL('/contest', request.url));
+        } else {
+            response = NextResponse.next();
         }
-        return NextResponse.next();
+    } else {
+        const isProtectedPath = protectedPaths.some(path => pathname.startsWith(path));
+        if (isProtectedPath && !token) {
+            const loginUrl = new URL('/login', request.url);
+            loginUrl.searchParams.set('redirect', pathname);
+            response = NextResponse.redirect(loginUrl);
+        } else {
+            response = NextResponse.next();
+        }
     }
 
-    const isProtectedPath = protectedPaths.some(path => pathname.startsWith(path));
-    if (isProtectedPath && !token) {
-        const loginUrl = new URL('/login', request.url);
-        loginUrl.searchParams.set('redirect', pathname);
-        return NextResponse.redirect(loginUrl);
-    }
+    // 添加缓存控制头，防止浏览器缓存旧版本
+    response.headers.set('Cache-Control', 'no-store, max-age=0');
+    response.headers.set('Pragma', 'no-cache');
+    response.headers.set('Expires', '0');
 
-    return NextResponse.next();
+    return response;
 }
 
 export const config = {

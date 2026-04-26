@@ -4,7 +4,7 @@ import { useState, useRef, useEffect, useCallback, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Send, Upload, X, ImageIcon, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { cn } from '@/lib/utils';
+import { cn, getPendingImage, clearPendingImage } from '@/lib/utils';
 import { AppHeader, Sidebar } from '@/components/layout';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
@@ -135,18 +135,21 @@ function PublishForm() {
   const { user, isLoading: isAuthLoading } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // 从URL参数获取预填充数据
-  const prefillImageUrl = searchParams.get('imageUrl') || '';
-  const prefillPrompt = searchParams.get('prompt') || '';
+  // 从URL参数获取图片key
+  const imageKey = searchParams.get('imageKey') || '';
 
-  // 赛道数据
-  const [tracks, setTracks] = useState<Track[]>([]);
-  const [isLoadingTracks, setIsLoadingTracks] = useState(true);
+  // 固定赛道数据
+  const FIXED_TRACKS: Track[] = [
+    { id: 'meme', title: '表情包', description: '分享有趣的表情包作品' },
+    { id: 'poster', title: '活动海报', description: '展示精美的活动海报设计' },
+  ];
+  const [tracks, setTracks] = useState<Track[]>(FIXED_TRACKS);
+  const [isLoadingTracks, setIsLoadingTracks] = useState(false);
 
   // 表单状态
   const [formData, setFormData] = useState<FormData>({
-    imageUrl: prefillImageUrl,
-    prompt: prefillPrompt,
+    imageUrl: '',
+    prompt: '',
     trackId: '',
     content: '',
   });
@@ -158,27 +161,40 @@ function PublishForm() {
   const [publishSuccess, setPublishSuccess] = useState(false);
   const [publishError, setPublishError] = useState<string | null>(null);
 
-  // 加载赛道列表
+  // 从sessionStorage加载图片和提示词
+  useEffect(() => {
+    if (imageKey) {
+      const { imageUrl, prompt } = getPendingImage(imageKey);
+      if (imageUrl) {
+        setFormData(prev => ({ ...prev, imageUrl, prompt: prompt || prev.prompt }));
+      }
+    }
+  }, [imageKey]);
+
+  // 使用固定赛道，不需要从API加载
+  // 如果需要从API加载，可以取消注释下面的代码
+  /*
   useEffect(() => {
     const loadTracks = async () => {
       try {
         const data = await api.contest.getList();
-        // 从所有竞赛中收集所有赛道
         const allTracks: Track[] = [];
         data.contests?.forEach(contest => {
           if (contest.tracks && Array.isArray(contest.tracks)) {
             allTracks.push(...contest.tracks);
           }
         });
-        setTracks(allTracks);
+        setTracks(allTracks.length > 0 ? allTracks : FIXED_TRACKS);
       } catch (error) {
-        console.error('加载赛道列表失败:', error);
+        console.error('加载赛道列表失败，使用默认赛道:', error);
+        setTracks(FIXED_TRACKS);
       } finally {
         setIsLoadingTracks(false);
       }
     };
     loadTracks();
   }, []);
+  */
 
   // 登录检查
   useEffect(() => {
@@ -331,6 +347,9 @@ function PublishForm() {
       });
 
       setPublishSuccess(true);
+      if (imageKey) {
+        clearPendingImage(imageKey);
+      }
 
       // 延迟跳转到社区首页
       setTimeout(() => {
@@ -411,11 +430,11 @@ function PublishForm() {
                   </label>
                   
                   {formData.imageUrl ? (
-                    <div className='relative rounded-xl overflow-hidden border border-[#e2e8f0]'>
+                    <div className='relative rounded-xl overflow-hidden'>
                       <img
                         src={formData.imageUrl}
                         alt='预览'
-                        className='w-full max-h-[400px] object-contain bg-[#f8fafc]'
+                        className='w-full h-auto object-contain'
                       />
                       <button
                         onClick={handleClearImage}

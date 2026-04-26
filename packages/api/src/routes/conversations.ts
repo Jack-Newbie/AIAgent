@@ -1,6 +1,6 @@
 import { Hono, Context } from 'hono';
 import { z } from 'zod';
-import { prisma } from '@repo/db';
+import { prisma, Prisma } from '@repo/db';
 import { authMiddleware } from '../utils/jwt';
 
 type Variables = {
@@ -20,7 +20,7 @@ conversations.get('/', authMiddleware(), async (c: AppContext) => {
         const limit = Math.min(parseInt(c.req.query('limit') || '20', 10), 100);
         const search = c.req.query('search') || '';
 
-        const whereClause: any = {
+        const whereClause: Prisma.ConversationWhereInput = {
             userId,
             isActive: true,
         };
@@ -129,6 +129,7 @@ conversations.get('/:id', authMiddleware(), async (c: AppContext) => {
             conversation: {
                 id: conversation.id,
                 title: conversation.title,
+                trackId: conversation.trackId,
                 messages: conversation.messages.map(msg => ({
                     id: msg.id,
                     role: msg.role.toLowerCase(),

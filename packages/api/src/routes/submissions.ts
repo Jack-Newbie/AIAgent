@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { prisma } from '@repo/db';
+import { prisma, Prisma } from '@repo/db';
 import { verifyAuth } from '../utils/jwt';
 
 const createSubmissionSchema = z.object({
@@ -26,6 +26,7 @@ submissions.post('/', async (c) => {
 
     const { trackId, prompt, imageUrl } = parseResult.data;
 
+    // 验证赛道是否存在且启用
     const track = await prisma.track.findUnique({
         where: { id: trackId },
         include: { contest: true },
@@ -33,6 +34,10 @@ submissions.post('/', async (c) => {
 
     if (!track) {
         return c.json({ error: 'Track not found' }, 404);
+    }
+
+    if (!track.isActive) {
+        return c.json({ error: 'Track is not active' }, 400);
     }
 
     const submission = await prisma.submission.create({
@@ -77,10 +82,10 @@ submissions.get('/', async (c) => {
     const userId = c.req.query('userId');
     const status = c.req.query('status');
 
-    const where: any = {};
+    const where: Prisma.SubmissionWhereInput = {};
     if (trackId) where.trackId = trackId;
     if (userId) where.userId = userId;
-    if (status) where.status = status;
+    if (status) where.status = status as Prisma.SubmissionWhereInput['status'];
 
     const submissions = await prisma.submission.findMany({
         where,

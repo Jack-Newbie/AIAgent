@@ -8,6 +8,7 @@ import {
     LogOut,
     ExternalLink,
     Image,
+    Trophy,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -15,6 +16,7 @@ import { useAuth } from '@/lib/auth-context';
 
 const navigation = [
     { name: '用户管理', href: '/users', icon: Users },
+    { name: '赛道管理', href: '/tracks', icon: Trophy },
     { name: '文生图数据', href: '/text-to-image', icon: Image },
 ];
 
@@ -59,7 +61,31 @@ export function Sidebar() {
         );
     }
 
-    if (!admin) return null;
+    if (!admin) {
+        return (
+            <div className="flex h-full flex-col bg-white border-r w-64">
+                <div className="flex h-16 items-center border-b px-6">
+                    <div className="flex items-center gap-2 font-bold text-xl">
+                        <div className="p-1.5 bg-primary rounded">
+                            <Shield className="h-5 w-5 text-primary-foreground" />
+                        </div>
+                        管理后台
+                    </div>
+                </div>
+                <div className="flex-1 flex items-center justify-center p-4">
+                    <div className="text-center">
+                        <p className="text-gray-500 mb-4">登录已过期</p>
+                        <Button 
+                            variant="default" 
+                            onClick={() => router.push('/login')}
+                        >
+                            重新登录
+                        </Button>
+                    </div>
+                </div>
+            </div>
+        );
+    }
 
     const allNavigation = isSuperAdmin
         ? [...navigation, ...superAdminNavigation]

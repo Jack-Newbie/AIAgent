@@ -1,9 +1,9 @@
-import { Hono } from 'hono';
+import { Hono, Context } from 'hono';
 import { z } from 'zod';
 import { getCookie } from 'hono/cookie';
 import bcrypt from 'bcryptjs';
-import { prisma, AdminRole } from '@repo/db';
-import { createAccessToken, createRefreshToken } from '../utils/jwt';
+import { prisma, AdminRole, Prisma } from '@repo/db';
+import { createAccessToken, createRefreshToken, verifyAccessToken, verifyRefreshToken } from '../utils/jwt';
 import { setRefreshToken, getRefreshToken, deleteRefreshToken } from '../utils/redis';
 
 interface AdminUser {
@@ -12,16 +12,22 @@ interface AdminUser {
     role: string;
 }
 
-const admin = new Hono();
+interface AdminVariables {
+    admin: AdminUser;
+}
+
+type AdminContext = Context<{ Variables: AdminVariables }>;
+
+const admin = new Hono<{ Variables: AdminVariables }>();
 
 const ADMIN_REFRESH_TOKEN_COOKIE_KEY = 'admin_refresh_token';
 const ADMIN_ACCESS_TOKEN_COOKIE_KEY = 'admin_access_token';
 
 function createAdminAuthCookies(accessToken: string, refreshToken: string, isProduction: boolean) {
-    // 注意：access_token 不设置 HttpOnly，因为前端需要读取它来检查登录状态
     const secureFlag = isProduction ? '; Secure' : '';
-    const refreshCookieOptions = `HttpOnly; SameSite=Lax; Path=/; Max-Age=${7 * 24 * 60 * 60}${secureFlag}`;
-    const accessCookieOptions = `SameSite=Lax; Path=/; Max-Age=${15 * 60}${secureFlag}`;
+    const httpOnlyFlag = 'HttpOnly; ';
+    const refreshCookieOptions = `${httpOnlyFlag}SameSite=Lax; Path=/; Max-Age=${7 * 24 * 60 * 60}${secureFlag}`;
+    const accessCookieOptions = `${httpOnlyFlag}SameSite=Lax; Path=/; Max-Age=${15 * 60}${secureFlag}`;
     return [
         `${ADMIN_ACCESS_TOKEN_COOKIE_KEY}=${accessToken}; ${accessCookieOptions}`,
         `${ADMIN_REFRESH_TOKEN_COOKIE_KEY}=${refreshToken}; ${refreshCookieOptions}`,
@@ -30,9 +36,10 @@ function createAdminAuthCookies(accessToken: string, refreshToken: string, isPro
 
 function clearAdminAuthCookies(isProduction: boolean) {
     const secureFlag = isProduction ? '; Secure' : '';
+    const httpOnlyFlag = 'HttpOnly; ';
     return [
-        `${ADMIN_ACCESS_TOKEN_COOKIE_KEY}=; SameSite=Lax; Path=/; Max-Age=0${secureFlag}`,
-        `${ADMIN_REFRESH_TOKEN_COOKIE_KEY}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureFlag}`,
+        `${ADMIN_ACCESS_TOKEN_COOKIE_KEY}=; ${httpOnlyFlag}SameSite=Lax; Path=/; Max-Age=0${secureFlag}`,
+        `${ADMIN_REFRESH_TOKEN_COOKIE_KEY}=; ${httpOnlyFlag}SameSite=Lax; Path=/; Max-Age=0${secureFlag}`,
     ];
 }
 
@@ -56,7 +63,7 @@ const createAdminSchema = z.object({
     role: z.enum(['SUPER_ADMIN', 'ADMIN']),
 });
 
-const authMiddleware = async (c: any, next: any) => {
+const authMiddleware = async (c: AdminContext, next: () => Promise<void>) => {
     let token: string | undefined;
     const authHeader = c.req.header('Authorization');
 
@@ -71,7 +78,6 @@ const authMiddleware = async (c: any, next: any) => {
     }
 
     try {
-        const { verifyAccessToken } = await import('../utils/jwt');
         const payload = await verifyAccessToken(token);
         if (!payload) {
             return c.json({ error: '无效的令牌' }, 401);
@@ -85,16 +91,16 @@ const authMiddleware = async (c: any, next: any) => {
             return c.json({ error: '管理员不存在' }, 401);
         }
 
-        c.set('admin', adminUser as { id: string; email: string; role: string });
+        c.set('admin', { id: adminUser.id, email: adminUser.email, role: adminUser.role });
         await next();
     } catch (error) {
         return c.json({ error: '无效的令牌' }, 401);
     }
 };
 
-const superAdminMiddleware = async (c: any, next: any) => {
-    const admin = (c as any).get('admin') as AdminUser;
-    if (admin.role !== 'SUPER_ADMIN') {
+const superAdminMiddleware = async (c: AdminContext, next: () => Promise<void>) => {
+    const adminUser = c.get('admin');
+    if (adminUser.role !== 'SUPER_ADMIN') {
         return c.json({ error: '权限不足，需要超级管理员权限' }, 403);
     }
     await next();
@@ -165,7 +171,6 @@ admin.post('/auth/refresh', async (c) => {
             return c.json({ error: '缺少刷新令牌' }, 400);
         }
 
-        const { verifyRefreshToken } = await import('../utils/jwt');
         const payload = await verifyRefreshToken(refreshToken);
 
         if (!payload) {
@@ -229,7 +234,6 @@ admin.post('/auth/logout', async (c) => {
         }
 
         if (refreshToken) {
-            const { verifyRefreshToken } = await import('../utils/jwt');
             const payload = await verifyRefreshToken(refreshToken);
             if (payload) {
                 await deleteRefreshToken(payload.sub);
@@ -267,7 +271,6 @@ admin.get('/auth/me', async (c) => {
             return c.json({ error: '未授权，请先登录' }, 401);
         }
 
-        const { verifyAccessToken } = await import('../utils/jwt');
         const payload = await verifyAccessToken(token);
 
         if (!payload) {
@@ -362,11 +365,11 @@ admin.get('/users', authMiddleware, async (c) => {
 
         const where = search
             ? {
-                  OR: [
-                      { email: { contains: search, mode: 'insensitive' as const } },
-                      { username: { contains: search, mode: 'insensitive' as const } },
-                  ],
-              }
+                OR: [
+                    { email: { contains: search, mode: 'insensitive' as const } },
+                    { username: { contains: search, mode: 'insensitive' as const } },
+                ],
+            }
             : {};
 
         const [users, total] = await Promise.all([
@@ -423,6 +426,9 @@ admin.get('/users', authMiddleware, async (c) => {
 admin.patch('/users/:id/ban', authMiddleware, superAdminMiddleware, async (c) => {
     try {
         const userId = c.req.param('id');
+        if (!userId) {
+            return c.json({ error: '用户ID不能为空' }, 400);
+        }
         const body = await c.req.json();
         const { banned, reason } = z.object({
             banned: z.boolean(),
@@ -440,7 +446,7 @@ admin.patch('/users/:id/ban', authMiddleware, superAdminMiddleware, async (c) =>
         }
 
         // 不能封禁自己
-        const currentAdmin = (c as any).get('admin') as AdminUser;
+        const currentAdmin = c.get('admin');
         if (userId === currentAdmin.id) {
             return c.json({ error: '不能封禁自己' }, 400);
         }
@@ -494,8 +500,8 @@ admin.get('/submissions', authMiddleware, async (c) => {
         const status = c.req.query('status') as string | undefined;
         const trackId = c.req.query('trackId') as string | undefined;
 
-        const where: any = {};
-        if (status) where.status = status;
+        const where: Prisma.SubmissionWhereInput = {};
+        if (status) where.status = status as Prisma.SubmissionWhereInput['status'];
         if (trackId) where.trackId = trackId;
 
         const [submissions, total] = await Promise.all([
@@ -532,7 +538,7 @@ admin.patch('/submissions/:id/review', authMiddleware, async (c) => {
         const submissionId = c.req.param('id');
         const body = await c.req.json();
         const { status, reason } = reviewSchema.parse(body);
-        const admin = (c as any).get('admin') as AdminUser;
+        const reviewingAdmin = c.get('admin');
 
         const submission = await prisma.submission.findUnique({
             where: { id: submissionId },
@@ -571,7 +577,7 @@ admin.patch('/submissions/:id/review', authMiddleware, async (c) => {
             submission: {
                 id: submission.id,
                 status,
-                reviewedBy: admin.email,
+                reviewedBy: reviewingAdmin.email,
                 reviewedAt: new Date(),
             },
         });
@@ -664,7 +670,7 @@ admin.post('/admins', authMiddleware, superAdminMiddleware, async (c) => {
 admin.delete('/admins/:id', authMiddleware, superAdminMiddleware, async (c) => {
     try {
         const adminId = c.req.param('id');
-        const currentAdmin = (c as any).get('admin') as AdminUser;
+        const currentAdmin = c.get('admin');
 
         if (adminId === currentAdmin.id) {
             return c.json({ error: '不能删除自己' }, 400);
@@ -792,7 +798,12 @@ admin.delete('/comments/:id', authMiddleware, async (c) => {
         const commentId = c.req.param('id');
         const comment = await prisma.comment.findUnique({ where: { id: commentId } });
         if (!comment) return c.json({ error: '评论不存在' }, 404);
+
+        await prisma.comment.deleteMany({
+            where: { parentId: commentId },
+        });
         await prisma.comment.delete({ where: { id: commentId } });
+
         return c.json({ message: '评论已删除' });
     } catch (error) {
         console.error('Delete comment error:', error);
@@ -836,12 +847,12 @@ admin.get('/text-to-image', authMiddleware, async (c) => {
 
         const where = search
             ? {
-                  OR: [
-                      { prompt: { contains: search, mode: 'insensitive' as const } },
-                      { user: { username: { contains: search, mode: 'insensitive' as const } } },
-                      { user: { email: { contains: search, mode: 'insensitive' as const } } },
-                  ],
-              }
+                OR: [
+                    { prompt: { contains: search, mode: 'insensitive' as const } },
+                    { user: { username: { contains: search, mode: 'insensitive' as const } } },
+                    { user: { email: { contains: search, mode: 'insensitive' as const } } },
+                ],
+            }
             : {};
 
         const [data, total] = await Promise.all([
@@ -1020,6 +1031,291 @@ admin.delete('/text-to-image/:id', authMiddleware, async (c) => {
         return c.json({ message: '删除成功' });
     } catch (error) {
         console.error('Delete text-to-image error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+// ==================== 赛道渠道配置管理 ====================
+
+// 获取所有赛道列表（包含渠道配置）
+admin.get('/tracks', authMiddleware, async (c) => {
+    try {
+        const tracks = await prisma.track.findMany({
+            orderBy: { createdAt: 'desc' },
+            include: {
+                contest: {
+                    select: {
+                        id: true,
+                        title: true,
+                    },
+                },
+                _count: {
+                    select: {
+                        submissions: true,
+                        conversations: true,
+                    },
+                },
+            },
+        });
+
+        return c.json({
+            tracks: tracks.map(track => ({
+                id: track.id,
+                title: track.title,
+                description: track.description,
+                contestId: track.contestId,
+                contest: track.contest,
+                difyWorkflowId: track.difyWorkflowId,
+                channelKey: track.channelKey,
+                baseUrl: track.baseUrl,
+                model: track.model,
+                apiToken: track.apiToken ? '***' : null, // 不返回真实 token，只返回是否有配置
+                isActive: track.isActive,
+                createdAt: track.createdAt,
+                updatedAt: track.updatedAt,
+                submissionCount: track._count.submissions,
+                conversationCount: track._count.conversations,
+            })),
+        });
+    } catch (error) {
+        console.error('[Admin API] Get tracks error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+// 获取单个赛道详情
+admin.get('/tracks/:id', authMiddleware, async (c) => {
+    try {
+        const trackId = c.req.param('id');
+
+        const track = await prisma.track.findUnique({
+            where: { id: trackId },
+            include: {
+                contest: {
+                    select: {
+                        id: true,
+                        title: true,
+                    },
+                },
+                _count: {
+                    select: {
+                        submissions: true,
+                        conversations: true,
+                    },
+                },
+            },
+        });
+
+        if (!track) {
+            return c.json({ error: '赛道不存在' }, 404);
+        }
+
+        return c.json({
+            track: {
+                id: track.id,
+                title: track.title,
+                description: track.description,
+                contestId: track.contestId,
+                contest: track.contest,
+                difyWorkflowId: track.difyWorkflowId,
+                channelKey: track.channelKey,
+                baseUrl: track.baseUrl,
+                model: track.model,
+                isActive: track.isActive,
+                createdAt: track.createdAt,
+                updatedAt: track.updatedAt,
+                submissionCount: track._count.submissions,
+                conversationCount: track._count.conversations,
+            },
+        });
+    } catch (error) {
+        console.error('[Admin API] Get track error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+// 更新赛道渠道配置
+const updateTrackConfigSchema = z.object({
+    channelKey: z.string().nullable().optional(),
+    baseUrl: z.string().url().nullable().optional(),
+    model: z.string().nullable().optional(),
+    apiToken: z.string().nullable().optional(),
+    isActive: z.boolean().optional(),
+});
+
+admin.patch('/tracks/:id/config', authMiddleware, async (c) => {
+    try {
+        const trackId = c.req.param('id');
+        const body = await c.req.json();
+        const { channelKey, baseUrl, model, apiToken, isActive } = updateTrackConfigSchema.parse(body);
+
+        // 检查赛道是否存在
+        const existingTrack = await prisma.track.findUnique({
+            where: { id: trackId },
+        });
+
+        if (!existingTrack) {
+            return c.json({ error: '赛道不存在' }, 404);
+        }
+
+        // 更新赛道配置
+        const updatedTrack = await prisma.track.update({
+            where: { id: trackId },
+            data: {
+                ...(channelKey !== undefined && { channelKey }),
+                ...(baseUrl !== undefined && { baseUrl }),
+                ...(model !== undefined && { model }),
+                ...(apiToken !== undefined && { apiToken }),
+                ...(isActive !== undefined && { isActive }),
+            },
+            include: {
+                contest: {
+                    select: {
+                        id: true,
+                        title: true,
+                    },
+                },
+            },
+        });
+
+        return c.json({
+            message: '赛道配置更新成功',
+            track: {
+                id: updatedTrack.id,
+                title: updatedTrack.title,
+                channelKey: updatedTrack.channelKey,
+                baseUrl: updatedTrack.baseUrl,
+                model: updatedTrack.model,
+                apiToken: updatedTrack.apiToken ? '***' : null, // 不返回真实 token
+                isActive: updatedTrack.isActive,
+                updatedAt: updatedTrack.updatedAt,
+            },
+        });
+    } catch (error) {
+        if (error instanceof z.ZodError) {
+            return c.json({ error: '参数错误', details: error.errors }, 400);
+        }
+        console.error('[Admin API] Update track config error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+// 批量更新赛道配置
+admin.post('/tracks/batch-update', authMiddleware, superAdminMiddleware, async (c) => {
+    try {
+        const body = await c.req.json();
+        const { updates } = z.object({
+            updates: z.array(z.object({
+                trackId: z.string(),
+                channelKey: z.string().nullable().optional(),
+                baseUrl: z.string().url().nullable().optional(),
+                model: z.string().nullable().optional(),
+                isActive: z.boolean().optional(),
+            })),
+        }).parse(body);
+
+        const results = await Promise.all(
+            updates.map(async (update) => {
+                const { trackId, ...config } = update;
+                try {
+                    const updated = await prisma.track.update({
+                        where: { id: trackId },
+                        data: {
+                            ...(config.channelKey !== undefined && { channelKey: config.channelKey }),
+                            ...(config.baseUrl !== undefined && { baseUrl: config.baseUrl }),
+                            ...(config.model !== undefined && { model: config.model }),
+                            ...(config.isActive !== undefined && { isActive: config.isActive }),
+                        },
+                    });
+                    return { trackId, success: true, track: updated };
+                } catch (err) {
+                    return { trackId, success: false, error: (err as Error).message };
+                }
+            })
+        );
+
+        const successCount = results.filter(r => r.success).length;
+        const failCount = results.length - successCount;
+
+        return c.json({
+            message: `批量更新完成：成功 ${successCount} 个，失败 ${failCount} 个`,
+            results,
+        });
+    } catch (error) {
+        if (error instanceof z.ZodError) {
+            return c.json({ error: '参数错误', details: error.errors }, 400);
+        }
+        console.error('[Admin API] Batch update tracks error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+// 测试赛道渠道配置
+const testTrackConfigSchema = z.object({
+    baseUrl: z.string().url().optional(),
+    model: z.string().optional(),
+    channelKey: z.string().optional(),
+});
+
+admin.post('/tracks/:id/test', authMiddleware, async (c) => {
+    try {
+        const trackId = c.req.param('id');
+
+        const track = await prisma.track.findUnique({
+            where: { id: trackId },
+        });
+
+        if (!track) {
+            return c.json({ error: '赛道不存在' }, 404);
+        }
+
+        // 获取请求体中的配置（如果有）
+        let body;
+        try {
+            body = await c.req.json();
+        } catch {
+            body = {};
+        }
+
+        const { baseUrl, model, channelKey } = testTrackConfigSchema.parse(body);
+
+        // 优先使用前端传来的配置（包括空字符串），否则使用数据库中的配置
+        // 注意：空字符串表示用户清除了该字段，应该使用数据库配置作为后备
+        const finalBaseUrl = baseUrl !== undefined && baseUrl !== '' ? baseUrl : track.baseUrl;
+        const finalModel = model !== undefined && model !== '' ? model : track.model;
+        const finalChannelKey = channelKey !== undefined && channelKey !== '' ? channelKey : track.channelKey;
+
+        // 检查配置是否完整
+        if (!finalBaseUrl) {
+            return c.json({
+                error: '配置不完整',
+                details: '缺少 API Base URL'
+            }, 400);
+        }
+
+        // 尝试构建 URL（不实际调用）
+        const cleanBaseUrl = finalBaseUrl.replace(/\/$/, '');
+        const testUrl = finalChannelKey
+            ? `${cleanBaseUrl}/v1/models?channel=${encodeURIComponent(finalChannelKey)}`
+            : `${cleanBaseUrl}/v1/models`;
+
+        return c.json({
+            message: '配置检查通过',
+            config: {
+                trackId: track.id,
+                title: track.title,
+                baseUrl: finalBaseUrl,
+                model: finalModel,
+                channelKey: finalChannelKey,
+                testUrl,
+            },
+            note: '这只是配置格式检查，实际调用需要用户的 API Token',
+        });
+    } catch (error) {
+        if (error instanceof z.ZodError) {
+            return c.json({ error: '参数错误', details: error.errors }, 400);
+        }
+        console.error('[Admin API] Test track config error:', error);
         return c.json({ error: '服务器错误' }, 500);
     }
 });

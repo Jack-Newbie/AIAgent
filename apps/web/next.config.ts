@@ -29,6 +29,26 @@ const nextConfig: NextConfig = {
                     { key: 'Access-Control-Allow-Headers', value: 'Content-Type, Authorization, X-CSRF-Token' },
                 ],
             },
+            {
+                // 禁用 HTML 页面的缓存，确保总是获取最新版本
+                source: '/:path*',
+                headers: [
+                    {
+                        key: 'Cache-Control',
+                        value: 'public, max-age=0, must-revalidate',
+                    },
+                ],
+            },
+            {
+                // 静态资源使用长期缓存（因为它们有内容哈希）
+                source: '/_next/static/:path*',
+                headers: [
+                    {
+                        key: 'Cache-Control',
+                        value: 'public, max-age=31536000, immutable',
+                    },
+                ],
+            },
         ];
     },
 };

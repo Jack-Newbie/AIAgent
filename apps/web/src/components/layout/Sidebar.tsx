@@ -8,7 +8,6 @@ import {
   MoreHorizontal,
   Sparkles,
   Smile,
-  PawPrint,
   Image as ImageIcon,
   Users,
   CreditCard,
@@ -27,18 +26,20 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 
-interface Category {
+interface Track {
   id: string;
-  name: string;
-  icon: React.ReactNode;
+  title: string;
+  description: string;
+  contestId: string;
+  contest: {
+    id: string;
+    title: string;
+  };
+  channelKey: string | null;
+  baseUrl: string | null;
+  model: string | null;
+  hasDedicatedToken: boolean;
 }
-
-const categories: Category[] = [
-  { id: 'all', name: 'All Agents', icon: <Sparkles className='h-4 w-4 text-[#f59e0b]' /> },
-  { id: 'emoji', name: '表情包', icon: <Smile className='h-4 w-4 text-[#3b82f6]' /> },
-  { id: 'pet', name: '宠物虚拟', icon: <PawPrint className='h-4 w-4 text-[#8b5cf6]' /> },
-  { id: 'poster', name: '活动海报', icon: <ImageIcon className='h-4 w-4 text-[#10b981]' /> },
-];
 
 interface Conversation {
   id: string;
@@ -53,11 +54,20 @@ interface SidebarProps {
   onSelectConversation?: (conversationId: string) => void;
   currentConversationId?: string | null;
   refreshTrigger?: number;
+  selectedTrack?: string | null;
+  onTrackChange?: (trackId: string | null) => void;
 }
 
-export function Sidebar({ onNewChat, onSelectConversation, currentConversationId, refreshTrigger }: SidebarProps) {
+export function Sidebar({
+  onNewChat,
+  onSelectConversation,
+  currentConversationId,
+  refreshTrigger,
+  selectedTrack,
+  onTrackChange,
+}: SidebarProps) {
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
-  const [selectedCategory, setSelectedCategory] = useState('all');
+  const [selectedCategory, setSelectedCategory] = useState(selectedTrack || 'all');
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [imageError, setImageError] = useState(false);
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -66,10 +76,33 @@ export function Sidebar({ onNewChat, onSelectConversation, currentConversationId
   const [hasMore, setHasMore] = useState(false);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  // 动态赛道列表
+  const [availableTracks, setAvailableTracks] = useState<Track[]>([]);
+  const [isLoadingTracks, setIsLoadingTracks] = useState(false);
+
   const router = useRouter();
   const pathname = usePathname();
 
   const isCommunityPage = pathname === '/community';
+
+  // 加载赛道列表
+  const loadTracks = useCallback(async () => {
+    try {
+      setIsLoadingTracks(true);
+      const result = await api.tracks.getList();
+      setAvailableTracks(result.tracks);
+    } catch (error) {
+      console.error('[Sidebar] Failed to load tracks:', error);
+    } finally {
+      setIsLoadingTracks(false);
+    }
+  }, []);
+
+  // 初始加载赛道列表
+  useEffect(() => {
+    loadTracks();
+  }, [loadTracks]);
 
   const loadConversations = useCallback(async (cursor?: string) => {
     try {
@@ -82,6 +115,7 @@ export function Sidebar({ onNewChat, onSelectConversation, currentConversationId
         cursor: cursor,
         limit: 20,
       });
+      console.log('[Sidebar] Loaded conversations:', result.conversations.map(c => ({ id: c.id, title: c.title })));
       if (cursor) {
         setConversations(prev => [...prev, ...result.conversations]);
       } else {
@@ -111,6 +145,7 @@ export function Sidebar({ onNewChat, onSelectConversation, currentConversationId
 
   useEffect(() => {
     if (refreshTrigger) {
+      console.log('[Sidebar] Refreshing conversations, trigger:', refreshTrigger);
       loadConversations();
     }
   }, [refreshTrigger, loadConversations]);
@@ -138,14 +173,26 @@ export function Sidebar({ onNewChat, onSelectConversation, currentConversationId
   }, [onSelectConversation]);
 
   const handleCategoryClick = useCallback(
-    (catId: string) => {
-      setSelectedCategory(catId);
+    (trackId: string) => {
+      console.log('[Sidebar] Category clicked:', trackId);
+      setSelectedCategory(trackId);
       setIsDropdownOpen(false);
-      if (catId !== 'all') {
-        router.push('/contest');
+
+      // 通知父组件赛道变化
+      if (onTrackChange) {
+        const actualTrackId = trackId === 'all' ? null : trackId;
+        console.log('[Sidebar] Calling onTrackChange with:', actualTrackId);
+        onTrackChange(actualTrackId);
+      } else {
+        console.log('[Sidebar] onTrackChange is not provided!');
+      }
+
+      // 如果当前不在首页，跳转到首页
+      if (pathname !== '/') {
+        router.push('/');
       }
     },
-    [router]
+    [router, onTrackChange, pathname]
   );
 
   const handleCommunityClick = useCallback(() => {
@@ -155,6 +202,25 @@ export function Sidebar({ onNewChat, onSelectConversation, currentConversationId
   const handleImageError = useCallback(() => {
     setImageError(true);
   }, []);
+
+  // 获取赛道图标
+  const getTrackIcon = (track: Track) => {
+    // 根据赛道标题或描述智能选择图标
+    const title = track.title.toLowerCase();
+    const desc = track.description.toLowerCase();
+
+    if (title.includes('表情') || title.includes('meme') || desc.includes('表情')) {
+      return <Smile className='h-4 w-4 text-[#3b82f6]' />;
+    }
+    if (title.includes('海报') || title.includes('poster') || desc.includes('海报')) {
+      return <ImageIcon className='h-4 w-4 text-[#10b981]' />;
+    }
+    if (title.includes('艺术') || title.includes('art') || desc.includes('艺术')) {
+      return <Sparkles className='h-4 w-4 text-[#f59e0b]' />;
+    }
+    // 默认图标
+    return <Sparkles className='h-4 w-4 text-[#f59e0b]' />;
+  };
 
   return (
     <aside
@@ -223,12 +289,16 @@ export function Sidebar({ onNewChat, onSelectConversation, currentConversationId
             >
               <Sparkles className='h-5 w-5 text-[#f59e0b]' />
               <span className='text-sm font-medium'>All Agents</span>
-              <ChevronDown
-                className={cn(
-                  'ml-auto h-4 w-4 text-[#94a3b8] transition-transform duration-200',
-                  isDropdownOpen && 'rotate-180'
-                )}
-              />
+              {isLoadingTracks ? (
+                <Loader2 className='ml-auto h-4 w-4 text-[#94a3b8] animate-spin' />
+              ) : (
+                <ChevronDown
+                  className={cn(
+                    'ml-auto h-4 w-4 text-[#94a3b8] transition-transform duration-200',
+                    isDropdownOpen && 'rotate-180'
+                  )}
+                />
+              )}
             </Button>
 
             {isDropdownOpen && (
@@ -238,22 +308,39 @@ export function Sidebar({ onNewChat, onSelectConversation, currentConversationId
                   animation: 'slideDown 200ms ease-out',
                 }}
               >
-                {categories.slice(1).map((cat) => (
-                  <Button
-                    key={cat.id}
-                    variant={selectedCategory === cat.id ? 'secondary' : 'ghost'}
-                    className={cn(
-                      'justify-start gap-3 h-11 rounded-xl transition-all duration-200',
-                      selectedCategory === cat.id ? 'bg-[#f1f5f9]' : 'hover:bg-[#f8fafc]'
-                    )}
-                    onClick={() => handleCategoryClick(cat.id)}
-                  >
-                    <div className='flex h-8 w-8 items-center justify-center rounded-lg bg-[#f1f5f9]'>
-                      {cat.icon}
-                    </div>
-                    <span className='text-sm font-medium text-[#475569]'>{cat.name}</span>
-                  </Button>
-                ))}
+                {isLoadingTracks ? (
+                  <div className='flex items-center justify-center py-4'>
+                    <Loader2 className='h-5 w-5 animate-spin text-[#94a3b8]' />
+                    <span className='ml-2 text-sm text-[#94a3b8]'>加载赛道中...</span>
+                  </div>
+                ) : availableTracks.length === 0 ? (
+                  <div className='px-4 py-3 text-sm text-[#94a3b8] text-center'>
+                    暂无可用赛道
+                  </div>
+                ) : (
+                  availableTracks.map((track) => (
+                    <Button
+                      key={track.id}
+                      variant={selectedCategory === track.id ? 'secondary' : 'ghost'}
+                      className={cn(
+                        'justify-start gap-3 h-11 rounded-xl transition-all duration-200',
+                        selectedCategory === track.id ? 'bg-[#f1f5f9]' : 'hover:bg-[#f8fafc]'
+                      )}
+                      onClick={() => handleCategoryClick(track.id)}
+                      title={track.description}
+                    >
+                      <div className='flex h-8 w-8 items-center justify-center rounded-lg bg-[#f1f5f9]'>
+                        {getTrackIcon(track)}
+                      </div>
+                      <div className='flex flex-col items-start'>
+                        <span className='text-sm font-medium text-[#475569]'>{track.title}</span>
+                        {track.hasDedicatedToken && (
+                          <span className='text-xs text-[#10b981]'>专用渠道</span>
+                        )}
+                      </div>
+                    </Button>
+                  ))
+                )}
               </div>
             )}
           </div>

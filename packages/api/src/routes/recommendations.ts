@@ -24,11 +24,12 @@ function calculateHotScore(likes: number, comments: number, createdAt: Date): nu
 
 /**
  * 获取热门内容
+ * 优化：使用数据库排序 + 分页，避免全表加载到内存
  */
 recommendations.get('/hot', async (c) => {
     try {
-        const page = parseInt(c.req.query('page') || '1');
-        const pageSize = parseInt(c.req.query('pageSize') || '20');
+        const page = Math.max(1, parseInt(c.req.query('page') || '1'));
+        const pageSize = Math.max(1, Math.min(100, parseInt(c.req.query('pageSize') || '20')));
         const period = c.req.query('period') || 'day'; // day, week, month, all
 
         // 计算时间范围
@@ -50,6 +51,16 @@ recommendations.get('/hot', async (c) => {
                 break;
         }
 
+        // 先获取总数
+        const total = await prisma.submission.count({
+            where: {
+                status: 'APPROVED',
+                createdAt: { gte: startDate },
+            },
+        });
+
+        // 使用数据库排序（按点赞数降序 + 创建时间降序）并分页
+        // 这是一种近似热度排序，避免了全表加载到内存
         const submissions = await prisma.submission.findMany({
             where: {
                 status: 'APPROVED',
@@ -82,9 +93,15 @@ recommendations.get('/hot', async (c) => {
                     },
                 },
             },
+            orderBy: [
+                { likes: { _count: 'desc' } },
+                { createdAt: 'desc' },
+            ],
+            skip: (page - 1) * pageSize,
+            take: pageSize,
         });
 
-        // 计算热度分数并排序
+        // 计算热度分数（用于前端展示）
         const scoredSubmissions = submissions.map(s => ({
             ...s,
             hotScore: calculateHotScore(
@@ -94,17 +111,8 @@ recommendations.get('/hot', async (c) => {
             ),
         }));
 
-        scoredSubmissions.sort((a, b) => b.hotScore - a.hotScore);
-
-        // 分页
-        const total = scoredSubmissions.length;
-        const paginatedSubmissions = scoredSubmissions.slice(
-            (page - 1) * pageSize,
-            page * pageSize
-        );
-
         return c.json({
-            submissions: paginatedSubmissions,
+            submissions: scoredSubmissions,
             pagination: {
                 page,
                 pageSize,

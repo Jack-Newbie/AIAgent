@@ -67,13 +67,22 @@ model Contest {
 }
 
 model Track {
-  id            String        @id @default(cuid())
-  contestId     String
-  contest       Contest       @relation(fields: [contestId], references: [id])
-  title         String
-  description   String
-  difyWorkflowId String
-  submissions   Submission[]
+  id              String          @id @default(cuid())
+  contestId       String
+  contest         Contest         @relation(fields: [contestId], references: [id])
+  title           String
+  description     String
+  difyWorkflowId  String
+  // 渠道配置字段
+  channelKey      String?         // New API 渠道密钥标识（可选）
+  baseUrl         String?         // API 基础地址，覆盖全局配置（可选）
+  model           String?         // 模型名称，覆盖全局配置（可选）
+  apiToken        String?         // 赛道专用的 API Token，用于锁定特定渠道
+  isActive        Boolean         @default(true)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  submissions     Submission[]
+  conversations   Conversation[]
 }
 
 model Submission {
@@ -166,22 +175,27 @@ enum NotificationType {
 }
 
 model TextToImageData {
-  id        String   @id @default(cuid())
-  userId    String
-  user      User     @relation(fields: [userId], references: [id])
-  prompt    String
-  imageUrl  String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id             String   @id @default(cuid())
+  userId         String
+  user           User     @relation(fields: [userId], references: [id])
+  prompt         String
+  imageUrl       String
+  firstImageUrl  String?
+  conversationId String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
   @@index([userId])
   @@index([createdAt])
+  @@index([conversationId])
 }
 
 model Conversation {
   id          String    @id @default(cuid())
   userId      String
   user        User      @relation("UserConversations", fields: [userId], references: [id])
+  trackId     String?   // 关联的赛道，null 表示通用对话
+  track       Track?    @relation(fields: [trackId], references: [id])
   title       String    @default("新对话")
   messages    Message[]
   isActive    Boolean   @default(true)
@@ -190,6 +204,7 @@ model Conversation {
 
   @@index([userId])
   @@index([userId, updatedAt])
+  @@index([trackId])
 }
 
 model Message {

@@ -9,6 +9,12 @@ const publishSchema = z.object({
     imageUrl: z.string().url(),
 });
 
+// 固定赛道配置（与前端保持一致）
+const FIXED_TRACKS: Record<string, { id: string; title: string; description: string }> = {
+    'meme': { id: 'meme', title: '表情包', description: '分享有趣的表情包作品' },
+    'poster': { id: 'poster', title: '活动海报', description: '展示精美的活动海报设计' },
+};
+
 const community = new Hono();
 
 community.get('/feed', async (c) => {
@@ -98,13 +104,19 @@ community.post('/publish', async (c) => {
 
     const { trackId, prompt, imageUrl } = parseResult.data;
 
-    const track = await prisma.track.findUnique({
-        where: { id: trackId },
-        include: { contest: true },
-    });
+    // 检查是否是固定赛道
+    const fixedTrack = FIXED_TRACKS[trackId];
+    
+    // 如果不是固定赛道，再查询数据库
+    if (!fixedTrack) {
+        const track = await prisma.track.findUnique({
+            where: { id: trackId },
+            include: { contest: true },
+        });
 
-    if (!track) {
-        return c.json({ error: 'Track not found' }, 404);
+        if (!track) {
+            return c.json({ error: 'Track not found' }, 404);
+        }
     }
 
     const submission = await prisma.submission.create({

@@ -2,11 +2,11 @@ import { Hono, Context } from 'hono';
 import { z } from 'zod';
 import { getCookie } from 'hono/cookie';
 import bcrypt from 'bcryptjs';
-import { prisma } from '@repo/db';
+import { prisma, UserStatus } from '@repo/db';
 import { validateEmailFormat, generateVerificationCode } from '../utils/email-validator';
 import { setVerificationCode, getVerificationCode, deleteVerificationCode } from '../utils/redis';
 import { sendVerificationEmail } from '../utils/email';
-import { createAccessToken, createRefreshToken, verifyRefreshToken } from '../utils/jwt';
+import { createAccessToken, createRefreshToken, verifyRefreshToken, verifyAccessToken } from '../utils/jwt';
 import { setRefreshToken, deleteRefreshToken, getRefreshToken } from '../utils/redis';
 
 const auth = new Hono();
@@ -173,10 +173,10 @@ auth.post('/login', async (c) => {
         }
 
         // 检查用户是否被封禁
-        if ((user as any).status === 'BANNED') {
+        if (user.status === UserStatus.BANNED) {
             return c.json({
                 error: '账号已被封禁',
-                reason: (user as any).bannedReason || '违反社区规定',
+                reason: user.bannedReason || '违反社区规定',
             }, 403);
         }
 
@@ -328,8 +328,7 @@ auth.get('/me', async (c) => {
             return c.json({ error: '未授权，请先登录' }, 401);
         }
 
-        const jwt = await import('../utils/jwt');
-        const payload = await jwt.verifyAccessToken(token);
+        const payload = await verifyAccessToken(token);
 
         if (!payload) {
             return c.json({ error: '无效或过期的令牌' }, 401);
