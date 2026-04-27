@@ -123,6 +123,7 @@ export async function POST(request: NextRequest) {
 
         const body: GeminiRequestBody = await request.json();
         const { conversation_id, track_id, messages, prompt } = body;
+        console.log('[Gemini Route] track_id:', track_id, 'prompt:', prompt?.slice(0, 20));
 
         // 查询赛道配置
         let relayToken = tokenResult.token;

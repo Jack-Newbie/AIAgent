@@ -8,8 +8,6 @@ import {
   Sparkles,
   Loader2,
   X,
-  Edit3,
-  Upload,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -18,7 +16,7 @@ import { AppHeader, Sidebar } from '@/components/layout';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { useTrack } from '@/lib/track-context';
-import { ChatMessage, ImageUploader, ImageEditorCard } from '@/components/chat';
+import { ChatMessage } from '@/components/chat';
 
 interface Message {
   id: string;
@@ -44,9 +42,6 @@ export default function ChatPage() {
   const [inputValue, setInputValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [conversationId, setConversationId] = useState<string | null>(null);
-  const [showImageUploader, setShowImageUploader] = useState(false);
-  const [selectedImages, setSelectedImages] = useState<string[]>([]);
-  const [editingImage, setEditingImage] = useState<{ url: string; index: number } | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -102,7 +97,6 @@ export default function ChatPage() {
   const handleNewChat = useCallback(() => {
     setMessages([]);
     setConversationId(null);
-    setSelectedImages([]);
   }, []);
 
   const handleSelectConversation = useCallback((convId: string) => {
@@ -110,7 +104,7 @@ export default function ChatPage() {
   }, []);
 
   const handleSendMessage = async () => {
-    if ((!inputValue.trim() && selectedImages.length === 0) || isLoading) return;
+    if (!inputValue.trim() || isLoading) return;
     if (!selectedTrackId) {
       alert('请先选择赛道');
       return;
@@ -120,13 +114,12 @@ export default function ChatPage() {
       id: `user_${Date.now()}`,
       role: 'user',
       content: inputValue.trim(),
-      images: selectedImages,
+      images: [],
       timestamp: new Date(),
     };
 
     setMessages(prev => [...prev, userMessage]);
     setInputValue('');
-    setSelectedImages([]);
     setIsLoading(true);
 
     const historyMessages = messages.map(m => ({
@@ -178,65 +171,6 @@ export default function ChatPage() {
     }
   };
 
-  const handleImageUpload = (base64Image: string) => {
-    setSelectedImages(prev => [...prev, base64Image]);
-    setShowImageUploader(false);
-  };
-
-  const handleImageEdit = (imageUrl: string, index: number) => {
-    setEditingImage({ url: imageUrl, index });
-  };
-
-  const handleEditSubmit = async (editPrompt: string) => {
-    if (!editingImage || !editPrompt.trim()) return;
-
-    const originalImage = editingImage.url;
-    setEditingImage(null);
-    setIsLoading(true);
-
-    const historyMessages = messages
-      .filter(m => m.images.length === 0)
-      .map(m => ({
-        role: m.role,
-        content: m.content,
-        images: [],
-      }));
-
-    try {
-      const result = await api.gemini.sendMessage(
-        editPrompt,
-        conversationId,
-        [...historyMessages, {
-          role: 'user',
-          content: editPrompt,
-          images: [originalImage],
-        }],
-        undefined,
-        120000,
-        selectedTrackId
-      );
-
-      const assistantMessage: Message = {
-        id: result.message_id,
-        role: 'assistant',
-        content: result.content,
-        images: result.images || [],
-        timestamp: new Date(),
-      };
-
-      setMessages(prev => [...prev, assistantMessage]);
-
-    } catch (error) {
-      console.error('[Chat] Edit image error:', error);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const removeSelectedImage = (index: number) => {
-    setSelectedImages(prev => prev.filter((_, i) => i !== index));
-  };
-
   if (isAuthLoading || !user) {
     return (
       <div className='flex h-screen items-center justify-center bg-[#f8fafc]'>
@@ -268,8 +202,8 @@ export default function ChatPage() {
                   </div>
                   <h2 className='text-xl font-bold text-[#1e293b] mb-2'>Gemini AI 助手</h2>
                   <p className='text-sm text-[#64748b] max-w-md mx-auto'>
-                    我可以帮你生成图片、编辑图片，或者进行普通对话。
-                    试着发送&quot;画一只可爱的猫&quot;或&quot;将这张图的背景换成海边&quot;吧！
+                    我可以帮你生成图片，或者进行普通对话。
+                    试着发送&quot;画一只可爱的猫&quot;吧！
                   </p>
                 </div>
               )}
@@ -278,7 +212,6 @@ export default function ChatPage() {
                 <ChatMessage
                   key={message.id}
                   message={message}
-                  onEditImage={message.images.length > 0 ? (url, index) => handleImageEdit(url, index) : undefined}
                 />
               ))}
 
@@ -302,26 +235,6 @@ export default function ChatPage() {
 
           <div className='bg-[#f8fafc] p-4'>
             <div className='w-full'>
-              {selectedImages.length > 0 && (
-                <div className='flex gap-2 mb-3 flex-wrap px-1'>
-                  {selectedImages.map((img, index) => (
-                    <div key={index} className='relative group'>
-                      <img
-                        src={img}
-                        alt={`Selected ${index + 1}`}
-                        className='h-16 w-16 object-cover rounded-lg border border-[#e2e8f0]'
-                      />
-                      <button
-                        onClick={() => removeSelectedImage(index)}
-                        className='absolute -top-2 -right-2 h-5 w-5 bg-red-500 text-white rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity'
-                      >
-                        <X className='h-3 w-3' />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-
               <div className='bg-white rounded-2xl shadow-sm border border-[#e2e8f0] p-3'>
                 <textarea
                   ref={inputRef}
@@ -339,7 +252,6 @@ export default function ChatPage() {
                     <Button
                       variant='ghost'
                       size='icon'
-                      onClick={() => setShowImageUploader(true)}
                       className='h-8 w-8 rounded-lg hover:bg-[#f1f5f9] text-[#64748b]'
                     >
                       <ImageIcon className='h-4 w-4' />
@@ -405,7 +317,7 @@ export default function ChatPage() {
                     </Button>
                     <Button
                       onClick={handleSendMessage}
-                      disabled={!inputValue.trim() && selectedImages.length === 0 || isLoading}
+                      disabled={!inputValue.trim() || isLoading}
                       className='h-8 w-8 rounded-full bg-gradient-to-r from-[#f59e0b] to-[#f97316] text-white hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-all p-0'
                     >
                       {isLoading ? (
@@ -421,20 +333,6 @@ export default function ChatPage() {
           </div>
         </main>
       </div>
-
-      {showImageUploader && (
-        <ImageUploader
-          onUpload={handleImageUpload}
-          onClose={() => setShowImageUploader(false)}
-        />
-      )}
-
-      {editingImage && (
-        <ImageEditorCard
-          imageUrl={editingImage.url}
-          onClose={() => setEditingImage(null)}
-        />
-      )}
     </div>
   );
 }

@@ -65,7 +65,7 @@ export function AppHeader() {
             style={{ boxShadow: '0px 40px 40px 0px rgba(212, 228, 250, 0.06)' }}
         >
             <div className='flex items-center gap-8'>
-                <Link href="/" className='text-2xl font-bold text-[#1e293b]'>
+                <Link href="/contest" className='text-2xl font-bold text-[#1e293b]'>
                     HILFS社区
                 </Link>
             </div>

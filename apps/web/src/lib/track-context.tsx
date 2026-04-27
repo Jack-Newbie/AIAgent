@@ -49,9 +49,20 @@ const TrackContext = createContext<TrackContextType | undefined>(undefined);
 
 // Provider 组件
 export function TrackProvider({ children }: { children: ReactNode }) {
-  const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
+  const [selectedTrackId, setSelectedTrackIdState] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return 'meme';
+    return localStorage.getItem('selectedTrackId') || 'meme';
+  });
   const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
   const [availableTracks, setAvailableTracks] = useState<Track[]>([]);
+
+  const setSelectedTrackId = useCallback((trackId: string | null) => {
+    setSelectedTrackIdState(trackId);
+    if (typeof window !== 'undefined') {
+      if (trackId) localStorage.setItem('selectedTrackId', trackId);
+      else localStorage.removeItem('selectedTrackId');
+    }
+  }, []);
 
   // 根据ID查找赛道
   const findTrackById = useCallback((trackId: string): Track | null => {

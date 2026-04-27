@@ -12,10 +12,9 @@ interface Message {
 
 interface ChatMessageProps {
   message: Message;
-  onEditImage?: (url: string, index: number) => void;
 }
 
-export function ChatMessage({ message, onEditImage }: ChatMessageProps) {
+export function ChatMessage({ message }: ChatMessageProps) {
   const isUser = message.role === 'user';
 
   return (
@@ -55,19 +54,13 @@ export function ChatMessage({ message, onEditImage }: ChatMessageProps) {
             {message.images.map((img, index) => (
               <div
                 key={index}
-                className='relative group cursor-pointer'
-                onClick={() => onEditImage?.(img, index)}
+                className='relative group'
               >
                 <img
                   src={img}
                   alt={`Generated image ${index + 1}`}
-                  className='max-w-[300px] max-h-[300px] object-cover rounded-xl border border-[#e2e8f0] transition-transform hover:scale-[1.02]'
+                  className='max-w-[300px] max-h-[300px] object-cover rounded-xl border border-[#e2e8f0]'
                 />
-                <div className='absolute inset-0 bg-black/0 group-hover:bg-black/10 transition-colors rounded-xl flex items-center justify-center'>
-                  <span className='text-white text-sm font-medium opacity-0 group-hover:opacity-100 transition-opacity drop-shadow-lg'>
-                    点击编辑
-                  </span>
-                </div>
               </div>
             ))}
           </div>

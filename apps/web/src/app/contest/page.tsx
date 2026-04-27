@@ -1,15 +1,14 @@
 'use client';
 
-import { useState, useRef, useEffect, useCallback } from 'react';
-import { useRouter } from 'next/navigation';
+import { useState, useRef, useEffect, useCallback, Suspense } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui/button';
-import { Send, ChevronDown, Upload, Download, ZoomIn, X, ZoomOut, RotateCcw, User, AlertCircle, Sparkles, Image as ImageIcon, Wand2, Cpu, Type, Pencil, Grid3X3 } from 'lucide-react';
+import { Send, ChevronDown, Upload, Download, ZoomIn, X, ZoomOut, RotateCcw, User, AlertCircle, Sparkles, Image as ImageIcon } from 'lucide-react';
 import { cn, storePendingImage } from '@/lib/utils';
 import { AppHeader, Sidebar } from '@/components/layout';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { useTrack } from '@/lib/track-context';
-import { ImageEditorCard } from '@/components/chat/ImageEditorCard';
 import ReactMarkdown from 'react-markdown';
 import {
   Dialog,
@@ -205,6 +204,21 @@ async function downloadImage(imageUrl: string, filename?: string) {
 }
 
 export default function ContestPage() {
+  return (
+    <Suspense fallback={
+      <div className='flex h-screen items-center justify-center bg-[#f8fafc]'>
+        <div className='text-center'>
+          <div className='h-8 w-8 animate-spin rounded-full border-4 border-[#e2e8f0] border-t-[#f59e0b] mx-auto mb-4'></div>
+          <p className='text-[#64748b]'>加载中...</p>
+        </div>
+      </div>
+    }>
+      <ContestPageContent />
+    </Suspense>
+  );
+}
+
+function ContestPageContent() {
   const router = useRouter();
   const { user, isLoading: isAuthLoading } = useAuth();
   const { selectedTrackId } = useTrack();
@@ -212,7 +226,6 @@ export default function ContestPage() {
   const [isGenerating, setIsGenerating] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const [previewImage, setPreviewImage] = useState<{ src: string; alt: string } | null>(null);
-  const [editingImage, setEditingImage] = useState<{ src: string; alt: string } | null>(null);
   const [downloadingImages, setDownloadingImages] = useState<Set<string>>(new Set());
   const [currentConversationId, setCurrentConversationId] = useState<string | null>(null);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
@@ -221,15 +234,6 @@ export default function ContestPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-
-  // 处理赛道变化
-  const handleTrackChange = useCallback((trackId: string | null) => {
-    console.log('[ContestPage] Track changed:', trackId);
-    // 如果选择了赛道，跳转到首页进行对话
-    if (trackId) {
-      router.push('/');
-    }
-  }, [router]);
 
   useEffect(() => {
     if (!isAuthLoading && !user) {
@@ -288,6 +292,7 @@ export default function ContestPage() {
 
   const handleGenerate = useCallback(async () => {
     if ((!prompt.trim() && uploadedImages.length === 0) || isGenerating) return;
+    console.log('[Contest] handleGenerate selectedTrackId:', selectedTrackId);
 
     let currentConvId = currentConversationId;
     const isNewConversation = !currentConvId;
@@ -389,7 +394,7 @@ export default function ContestPage() {
     } finally {
       setIsGenerating(false);
     }
-  }, [prompt, isGenerating, currentConversationId, messages, uploadedImages]);
+  }, [prompt, isGenerating, currentConversationId, messages, uploadedImages, selectedTrackId]);
 
   const handlePublishToCommunity = useCallback(
     (imageUrl: string, messagePrompt?: string) => {
@@ -432,10 +437,6 @@ export default function ContestPage() {
 
   const handlePreviewImage = useCallback((imageUrl: string, index: number) => {
     setPreviewImage({ src: imageUrl, alt: `AI生成的图片 ${index + 1}` });
-  }, []);
-
-  const handleEditImage = useCallback((imageUrl: string, index: number) => {
-    setEditingImage({ src: imageUrl, alt: `AI生成的图片 ${index + 1}` });
   }, []);
 
   const handleImageUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
@@ -508,25 +509,12 @@ export default function ContestPage() {
         onClose={() => setPreviewImage(null)}
       />
 
-      {editingImage && (
-        <ImageEditorCard
-          imageUrl={editingImage.src}
-          onClose={() => setEditingImage(null)}
-          onSave={(dataUrl) => {
-            setEditingImage(null);
-            setUploadedImages(prev => [...prev, dataUrl]);
-          }}
-        />
-      )}
-
       <div className='flex flex-1 pt-[80px]'>
         <Sidebar
           onNewChat={handleNewChat}
           onSelectConversation={handleSelectConversation}
           currentConversationId={currentConversationId}
           refreshTrigger={refreshTrigger}
-          selectedTrack={selectedTrackId}
-          onTrackChange={handleTrackChange}
         />
 
         <main className='flex-1 flex flex-col ml-[280px] h-[calc(100vh-80px)] main-content bg-white'>
@@ -564,19 +552,14 @@ export default function ContestPage() {
               }
             }
           `}</style>
-          <div className='border-b border-[#e2e8f0] bg-gray-100 px-6 py-3 flex items-center justify-between top-bar shrink-0'>
-            <div className='flex items-center gap-2 top-bar-content'>
-              <span className='text-sm font-medium text-[#1e293b]'>当前助手：gemini-2.5-flash-image</span>
-            </div>
-          </div>
-          <div className='flex-1 overflow-y-auto p-6 scrollbar-thin scrollbar-thumb-gray-300 scrollbar-track-transparent min-h-0'>
+          <div className='border-t border-[#e2e8f0] flex-1 overflow-y-auto p-6 scrollbar-thin scrollbar-thumb-gray-300 scrollbar-track-transparent min-h-0'>
             <div className='mx-auto flex max-w-3xl flex-col gap-6'>
               {messages.length === 0 && !isGenerating && (
                 <div className='flex flex-col items-center justify-center py-16 text-center'>
                   <div className='h-16 w-16 rounded-2xl bg-gradient-to-br from-[#f59e0b] to-[#f97316] flex items-center justify-center mb-4'>
                     <Sparkles className='h-8 w-8 text-white' />
                   </div>
-                  <h2 className='mb-2 text-xl font-semibold text-[#1e293b]'>Gemini AI 创作助手</h2>
+                  <h2 className='mb-2 text-xl font-semibold text-[#1e293b]'>Hilfs-表情包Agent</h2>
                   <p className='text-sm text-[#64748b] max-w-md'>
                     输入你的创意描述，AI 将为你生成独特的图片作品。支持图片编辑和修改。
                   </p>
@@ -638,10 +621,7 @@ export default function ContestPage() {
                           <div className='grid grid-cols-2 gap-3 message-images'>
                             {message.images.map((img, idx) => (
                               <div key={idx} className='relative overflow-hidden rounded-3xl bg-[#f1f5f9] group'>
-                                <div
-                                  className='cursor-pointer'
-                                  onClick={() => handleEditImage(img, idx)}
-                                >
+                                <div>
                                   <img
                                     src={img}
                                     alt={`AI生成的图片 ${idx + 1}`}
@@ -653,11 +633,6 @@ export default function ContestPage() {
                                         'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="400" height="400"%3E%3Crect width="400" height="400" fill="%23f1f5f9"/%3E%3Ctext x="50%25" y="50%25" text-anchor="middle" dy=".3em" fill="%2394a3b8" font-size="16"%3E图片加载失败%3C/text%3E%3C/svg%3E';
                                     }}
                                   />
-                                  <div className='absolute inset-0 bg-black/0 group-hover:bg-black/20 transition-colors duration-300 flex items-center justify-center opacity-0 group-hover:opacity-100'>
-                                    <div className='bg-white/90 rounded-full p-2 shadow-lg transform scale-90 group-hover:scale-100 transition-transform duration-300'>
-                                      <Pencil className='h-5 w-5 text-[#1e293b]' />
-                                    </div>
-                                  </div>
                                 </div>
 
                                 <div className='absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent p-3 flex gap-2'>
@@ -755,18 +730,6 @@ export default function ContestPage() {
                     title='上传图片'
                   >
                     <ImageIcon className='h-4 w-4 text-[#64748b]' />
-                  </button>
-                  <button
-                    className='p-2 rounded-lg hover:bg-[#f1f5f9] transition-colors'
-                    title='选择模型'
-                  >
-                    <Cpu className='h-4 w-4 text-[#64748b]' />
-                  </button>
-                  <button
-                    className='p-2 rounded-lg hover:bg-[#f1f5f9] transition-colors'
-                    title='润色提示词'
-                  >
-                    <Wand2 className='h-4 w-4 text-[#10b981]' />
                   </button>
                 </div>
                 <div className='flex-1'>
