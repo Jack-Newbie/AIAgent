@@ -7,7 +7,18 @@
     "build": "turbo build",
     "lint": "turbo lint",
     "clean": "turbo clean",
-    "format": "prettier --write \"**/*.{ts,tsx,md}\""
+    "format": "prettier --write \"**/*.{ts,tsx,md}\"",
+    "db:generate": "cd packages/db && prisma generate",
+    "db:migrate": "cd packages/db && prisma migrate dev",
+    "db:deploy": "cd packages/db && prisma migrate deploy",
+    "db:seed": "cd packages/db && prisma db seed",
+    "db:studio": "cd packages/db && prisma studio",
+    "db:reset": "cd packages/db && prisma migrate reset",
+    "setup": "pnpm install && pnpm db:generate && pnpm db:migrate && pnpm db:seed",
+    "docker:up": "docker-compose up -d",
+    "docker:down": "docker-compose down",
+    "docker:logs": "docker-compose logs -f",
+    "test": "turbo test"
   },
   "devDependencies": {
     "prettier": "^3.2.0",

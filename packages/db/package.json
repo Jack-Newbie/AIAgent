@@ -13,6 +13,11 @@
         "generate": "prisma generate",
         "push": "prisma db push",
         "migrate": "prisma migrate dev",
+        "seed": "tsx prisma/seed.ts",
+        "studio": "prisma studio",
+        "reset": "prisma migrate reset --force"
+    },
+    "prisma": {
         "seed": "tsx prisma/seed.ts"
     },
     "dependencies": {
