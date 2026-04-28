@@ -28,24 +28,338 @@ interface Message {
   submissionId?: string;
 }
 
-function ImagePreview({ src, alt, isOpen, onClose }: {
+type ToolType = 'drag' | 'brush' | 'text' | null;
+
+const BRUSH_COLORS = [
+  { name: 'red', value: '#FF5252' },
+  { name: 'yellow', value: '#FFD740' },
+  { name: 'green', value: '#00E676' },
+  { name: 'blue', value: '#00B0FF' },
+  { name: 'white', value: '#FFFFFF' },
+];
+
+interface DrawingPoint {
+  x: number;
+  y: number;
+}
+
+interface DrawingStroke {
+  points: DrawingPoint[];
+  color: string;
+  width: number;
+}
+
+interface TextBox {
+  id: string;
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  fontSize: number;
+}
+
+interface ActiveTextInput {
+  id: string;
+  x: number;
+  y: number;
+  text: string;
+}
+
+function ImagePreview({ src, alt, isOpen, onClose, onComplete }: {
   src: string;
   alt: string;
   isOpen: boolean;
   onClose: () => void;
+  onComplete?: (editedImageBase64: string) => void;
 }) {
   const [scale, setScale] = useState(1);
-  const [position, setPosition] = useState({ x: 0, y: 0 });
-  const [isDragging, setIsDragging] = useState(false);
-  const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
+  const [toolbarPosition, setToolbarPosition] = useState({ x: 0, y: 0 });
+  const [isDraggingToolbar, setIsDraggingToolbar] = useState(false);
+  const [toolbarDragStart, setToolbarDragStart] = useState({ x: 0, y: 0 });
+  const [activeTool, setActiveTool] = useState<ToolType>(null);
+  const [selectedColor, setSelectedColor] = useState(BRUSH_COLORS[0].value);
+  const [isDrawing, setIsDrawing] = useState(false);
+  const [strokes, setStrokes] = useState<DrawingStroke[]>([]);
+  const [currentStroke, setCurrentStroke] = useState<DrawingStroke | null>(null);
+  const [textBoxes, setTextBoxes] = useState<TextBox[]>([]);
+  const [activeTextInput, setActiveTextInput] = useState<ActiveTextInput | null>(null);
+  const [showTextColorPicker, setShowTextColorPicker] = useState(false);
+  const [selectedTextColor, setSelectedTextColor] = useState('#FFFFFF');
+
+  // 撤销/重做状态
+  const [history, setHistory] = useState<{ strokes: DrawingStroke[]; textBoxes: TextBox[] }[]>([]);
+  const [historyIndex, setHistoryIndex] = useState(-1);
+
   const containerRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const imageRef = useRef<HTMLImageElement>(null);
+  const textInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (isOpen) {
       setScale(1);
-      setPosition({ x: 0, y: 0 });
+      setToolbarPosition({ x: 0, y: 0 });
+      setActiveTool(null);
+      setStrokes([]);
+      setCurrentStroke(null);
+      setTextBoxes([]);
+      setActiveTextInput(null);
+      setShowTextColorPicker(false);
+      // 初始化历史记录
+      setHistory([]);
+      setHistoryIndex(-1);
     }
   }, [isOpen]);
+
+  // 保存当前状态到历史记录
+  const saveToHistory = useCallback(() => {
+    setHistory(prev => {
+      // 删除当前索引之后的历史记录（重做记录）
+      const newHistory = prev.slice(0, historyIndex + 1);
+      // 添加新状态
+      newHistory.push({
+        strokes: [...strokes],
+        textBoxes: [...textBoxes],
+      });
+      // 限制历史记录数量（最多50步）
+      if (newHistory.length > 50) {
+        newHistory.shift();
+      }
+      return newHistory;
+    });
+    setHistoryIndex(prev => Math.min(prev + 1, 49));
+  }, [strokes, textBoxes, historyIndex]);
+
+  // 撤销
+  const handleUndo = useCallback(() => {
+    if (historyIndex > 0) {
+      const newIndex = historyIndex - 1;
+      const state = history[newIndex];
+      setStrokes(state.strokes);
+      setTextBoxes(state.textBoxes);
+      setHistoryIndex(newIndex);
+    } else if (historyIndex === 0) {
+      // 回到初始状态
+      setStrokes([]);
+      setTextBoxes([]);
+      setHistoryIndex(-1);
+    }
+  }, [history, historyIndex]);
+
+  // 重做
+  const handleRedo = useCallback(() => {
+    if (historyIndex < history.length - 1) {
+      const newIndex = historyIndex + 1;
+      const state = history[newIndex];
+      setStrokes(state.strokes);
+      setTextBoxes(state.textBoxes);
+      setHistoryIndex(newIndex);
+    }
+  }, [history, historyIndex]);
+
+  // 监听编辑操作，自动保存到历史记录
+  useEffect(() => {
+    // 当有新的stroke或textBox时，保存到历史记录
+    if (isOpen && (strokes.length > 0 || textBoxes.length > 0)) {
+      // 检查是否需要保存（避免重复保存）
+      const lastHistory = history[historyIndex];
+      const currentState = { strokes, textBoxes };
+
+      if (!lastHistory ||
+        JSON.stringify(lastHistory.strokes) !== JSON.stringify(currentState.strokes) ||
+        JSON.stringify(lastHistory.textBoxes) !== JSON.stringify(currentState.textBoxes)) {
+        // 使用防抖，避免频繁保存
+        const timer = setTimeout(() => {
+          saveToHistory();
+        }, 300);
+        return () => clearTimeout(timer);
+      }
+    }
+  }, [strokes, textBoxes, isOpen, history, historyIndex, saveToHistory]);
+
+  // 自动聚焦文字输入框
+  useEffect(() => {
+    if (activeTextInput && textInputRef.current) {
+      textInputRef.current.focus();
+    }
+  }, [activeTextInput]);
+
+  // 保存当前文字输入
+  const saveActiveText = useCallback(() => {
+    if (activeTextInput && activeTextInput.text.trim()) {
+      const newTextBox: TextBox = {
+        id: activeTextInput.id,
+        x: activeTextInput.x,
+        y: activeTextInput.y,
+        text: activeTextInput.text,
+        color: selectedTextColor,
+        fontSize: 24,
+      };
+      setTextBoxes(prev => [...prev, newTextBox]);
+    }
+    setActiveTextInput(null);
+  }, [activeTextInput, selectedTextColor]);
+
+  // 处理文字工具切换
+  const handleTextToolToggle = useCallback(() => {
+    if (activeTool === 'text') {
+      // 取消选中时保存当前输入
+      saveActiveText();
+      setActiveTool(null);
+      setShowTextColorPicker(false);
+    } else {
+      setActiveTool('text');
+      setShowTextColorPicker(true);
+    }
+  }, [activeTool, saveActiveText]);
+
+  // 合成编辑后的图片
+  const generateEditedImage = useCallback(async (): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const img = imageRef.current;
+      const canvas = canvasRef.current;
+      if (!img || !canvas) {
+        reject(new Error('图片或画布未准备好'));
+        return;
+      }
+
+      // 创建一个新的canvas来合成最终图片
+      const finalCanvas = document.createElement('canvas');
+      finalCanvas.width = img.naturalWidth;
+      finalCanvas.height = img.naturalHeight;
+      const ctx = finalCanvas.getContext('2d');
+      if (!ctx) {
+        reject(new Error('无法获取canvas上下文'));
+        return;
+      }
+
+      // 绘制原始图片
+      ctx.drawImage(img, 0, 0);
+
+      // 绘制画笔涂鸦
+      const canvasCtx = canvas.getContext('2d');
+      if (canvasCtx) {
+        ctx.drawImage(canvas, 0, 0);
+      }
+
+      // 绘制已保存的文字
+      textBoxes.forEach(textBox => {
+        ctx.font = `${textBox.fontSize}px sans-serif`;
+        ctx.fillStyle = textBox.color;
+        ctx.textBaseline = 'bottom';
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+        ctx.shadowBlur = 4;
+        ctx.fillText(textBox.text, textBox.x, textBox.y);
+        ctx.shadowBlur = 0;
+      });
+
+      // 如果有正在输入的文字，也绘制上去
+      if (activeTextInput && activeTextInput.text.trim()) {
+        ctx.font = '24px sans-serif';
+        ctx.fillStyle = selectedTextColor;
+        ctx.textBaseline = 'bottom';
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+        ctx.shadowBlur = 4;
+        ctx.fillText(activeTextInput.text, activeTextInput.x, activeTextInput.y);
+        ctx.shadowBlur = 0;
+      }
+
+      // 转换为base64
+      try {
+        const base64 = finalCanvas.toDataURL('image/png');
+        resolve(base64);
+      } catch (error) {
+        reject(error);
+      }
+    });
+  }, [textBoxes, activeTextInput, selectedTextColor]);
+
+  // 处理完成按钮点击
+  const handleComplete = useCallback(async () => {
+    if (!onComplete) return;
+
+    try {
+      // 先保存当前正在输入的文字
+      if (activeTextInput) {
+        saveActiveText();
+      }
+
+      // 生成编辑后的图片
+      const editedImageBase64 = await generateEditedImage();
+
+      // 调用回调函数
+      onComplete(editedImageBase64);
+
+      // 关闭预览
+      onClose();
+    } catch (error) {
+      console.error('生成编辑图片失败:', error);
+      alert('保存编辑失败，请重试');
+    }
+  }, [onComplete, activeTextInput, saveActiveText, generateEditedImage, onClose]);
+
+  useEffect(() => {
+    if (!isOpen || !imageRef.current || !canvasRef.current) return;
+
+    const img = imageRef.current;
+    const canvas = canvasRef.current;
+
+    const updateCanvasSize = () => {
+      if (img.naturalWidth && img.naturalHeight) {
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        redrawCanvas();
+      }
+    };
+
+    if (img.complete) {
+      updateCanvasSize();
+    } else {
+      img.onload = updateCanvasSize;
+    }
+  }, [isOpen, src]);
+
+  const redrawCanvas = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    strokes.forEach(stroke => {
+      drawStroke(ctx, stroke);
+    });
+
+    if (currentStroke) {
+      drawStroke(ctx, currentStroke);
+    }
+  };
+
+  const drawStroke = (ctx: CanvasRenderingContext2D, stroke: DrawingStroke) => {
+    if (stroke.points.length < 2) return;
+
+    ctx.beginPath();
+    ctx.strokeStyle = stroke.color;
+    ctx.lineWidth = stroke.width;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
+
+    for (let i = 1; i < stroke.points.length; i++) {
+      const prev = stroke.points[i - 1];
+      const curr = stroke.points[i];
+      const midX = (prev.x + curr.x) / 2;
+      const midY = (prev.y + curr.y) / 2;
+      ctx.quadraticCurveTo(prev.x, prev.y, midX, midY);
+    }
+
+    const last = stroke.points[stroke.points.length - 1];
+    ctx.lineTo(last.x, last.y);
+    ctx.stroke();
+  };
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -60,26 +374,174 @@ function ImagePreview({ src, alt, isOpen, onClose }: {
   const handleZoomOut = () => setScale(prev => Math.max(prev / 1.2, 0.5));
   const handleReset = () => {
     setScale(1);
-    setPosition({ x: 0, y: 0 });
+    setToolbarPosition({ x: 0, y: 0 });
   };
 
-  const handleMouseDown = (e: React.MouseEvent) => {
-    if (scale > 1) {
-      setIsDragging(true);
-      setDragStart({ x: e.clientX - position.x, y: e.clientY - position.y });
-    }
+  const handleToolbarMouseDown = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingToolbar(true);
+    setToolbarDragStart({
+      x: e.clientX - toolbarPosition.x,
+      y: e.clientY - toolbarPosition.y,
+    });
   };
 
-  const handleMouseMove = (e: React.MouseEvent) => {
-    if (isDragging && scale > 1) {
-      setPosition({
-        x: e.clientX - dragStart.x,
-        y: e.clientY - dragStart.y
+  const handleToolbarMouseMove = (e: React.MouseEvent) => {
+    if (isDraggingToolbar) {
+      setToolbarPosition({
+        x: e.clientX - toolbarDragStart.x,
+        y: e.clientY - toolbarDragStart.y,
       });
     }
   };
 
-  const handleMouseUp = () => setIsDragging(false);
+  const handleToolbarMouseUp = () => {
+    setIsDraggingToolbar(false);
+  };
+
+  const getCanvasCoordinates = (e: React.MouseEvent | React.Touch): DrawingPoint | null => {
+    const canvas = canvasRef.current;
+    const container = containerRef.current;
+    if (!canvas || !container) return null;
+
+    const rect = canvas.getBoundingClientRect();
+
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+
+    const x = (e.clientX - rect.left) * scaleX;
+    const y = (e.clientY - rect.top) * scaleY;
+
+    return { x, y };
+  };
+
+  // 处理图片点击创建文字输入
+  const handleImageClick = useCallback((e: React.MouseEvent) => {
+    if (activeTool !== 'text') return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    // 如果已有活跃输入，先保存
+    if (activeTextInput) {
+      saveActiveText();
+      return;
+    }
+
+    const coords = getCanvasCoordinates(e);
+    if (!coords) return;
+
+    // 创建新的文字输入
+    const newInput: ActiveTextInput = {
+      id: `text-${Date.now()}`,
+      x: coords.x,
+      y: coords.y,
+      text: '',
+    };
+    setActiveTextInput(newInput);
+  }, [activeTool, activeTextInput, saveActiveText]);
+
+  // 处理文字输入变化
+  const handleTextInputChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    if (activeTextInput) {
+      setActiveTextInput({
+        ...activeTextInput,
+        text: e.target.value,
+      });
+    }
+  }, [activeTextInput]);
+
+  // 处理文字输入按键
+  const handleTextInputKeyDown = useCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      saveActiveText();
+    }
+  }, [saveActiveText]);
+
+  const handleCanvasMouseDown = (e: React.MouseEvent) => {
+    if (activeTool !== 'brush') return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const coords = getCanvasCoordinates(e);
+    if (!coords) return;
+
+    setIsDrawing(true);
+    setCurrentStroke({
+      points: [coords],
+      color: selectedColor,
+      width: 4 / scale,
+    });
+  };
+
+  const handleCanvasMouseMove = (e: React.MouseEvent) => {
+    if (!isDrawing || activeTool !== 'brush' || !currentStroke) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const coords = getCanvasCoordinates(e);
+    if (!coords) return;
+
+    setCurrentStroke(prev => {
+      if (!prev) return null;
+      return {
+        ...prev,
+        points: [...prev.points, coords],
+      };
+    });
+  };
+
+  const handleCanvasMouseUp = (e: React.MouseEvent) => {
+    if (!isDrawing || !currentStroke) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    setIsDrawing(false);
+    setStrokes(prev => [...prev, currentStroke]);
+    setCurrentStroke(null);
+  };
+
+  const handleCanvasTouchStart = (e: React.TouchEvent) => {
+    if (activeTool !== 'brush') return;
+    e.preventDefault();
+
+    const touch = e.touches[0];
+    const coords = getCanvasCoordinates(touch as unknown as React.Touch);
+    if (!coords) return;
+
+    setIsDrawing(true);
+    setCurrentStroke({
+      points: [coords],
+      color: selectedColor,
+      width: 4 / scale,
+    });
+  };
+
+  const handleCanvasTouchMove = (e: React.TouchEvent) => {
+    if (!isDrawing || activeTool !== 'brush' || !currentStroke) return;
+    e.preventDefault();
+
+    const touch = e.touches[0];
+    const coords = getCanvasCoordinates(touch as unknown as React.Touch);
+    if (!coords) return;
+
+    setCurrentStroke(prev => {
+      if (!prev) return null;
+      return {
+        ...prev,
+        points: [...prev.points, coords],
+      };
+    });
+  };
+
+  const handleCanvasTouchEnd = (e: React.TouchEvent) => {
+    if (!isDrawing || !currentStroke) return;
+    e.preventDefault();
+
+    setIsDrawing(false);
+    setStrokes(prev => [...prev, currentStroke]);
+    setCurrentStroke(null);
+  };
 
   useEffect(() => {
     if (!isOpen || !containerRef.current) return;
@@ -101,14 +563,60 @@ function ImagePreview({ src, alt, isOpen, onClose }: {
     };
   }, [isOpen]);
 
+  useEffect(() => {
+    redrawCanvas();
+  }, [currentStroke, strokes]);
+
   if (!isOpen) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/90"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/95"
       onClick={onClose}
+      onMouseMove={handleToolbarMouseMove}
+      onMouseUp={handleToolbarMouseUp}
+      onMouseLeave={handleToolbarMouseUp}
     >
       <div className="absolute top-4 right-4 flex items-center gap-2 z-10">
+        {/* 撤销/重做按钮 */}
+        <div className="flex items-center gap-1 bg-white/10 backdrop-blur-sm rounded-lg p-1">
+          <button
+            onClick={(e) => { e.stopPropagation(); handleUndo(); }}
+            disabled={historyIndex < 0}
+            className="p-2 rounded-md hover:bg-white/20 disabled:opacity-30 disabled:hover:bg-transparent text-white transition-colors"
+            title="撤销"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M3 7v6h6" />
+              <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" />
+            </svg>
+          </button>
+          <button
+            onClick={(e) => { e.stopPropagation(); handleRedo(); }}
+            disabled={historyIndex >= history.length - 1}
+            className="p-2 rounded-md hover:bg-white/20 disabled:opacity-30 disabled:hover:bg-transparent text-white transition-colors"
+            title="重做"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21 7v6h-6" />
+              <path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13" />
+            </svg>
+          </button>
+        </div>
+
+        {/* 完成按钮 */}
+        {onComplete && (
+          <button
+            onClick={(e) => { e.stopPropagation(); handleComplete(); }}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-gradient-to-r from-[#f59e0b] to-[#f97316] text-white font-medium text-sm hover:opacity-90 active:scale-95 transition-all duration-200 shadow-lg"
+            title="完成编辑"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="20 6 9 17 4 12" />
+            </svg>
+            完成
+          </button>
+        )}
         <div className="flex items-center gap-1 bg-white/10 backdrop-blur-sm rounded-lg p-1">
           <button
             onClick={(e) => { e.stopPropagation(); handleZoomOut(); }}
@@ -146,29 +654,223 @@ function ImagePreview({ src, alt, isOpen, onClose }: {
 
       <div
         ref={containerRef}
-        className={cn(
-          "relative max-w-[90vw] max-h-[90vh] overflow-hidden",
-          scale > 1 ? "cursor-grab active:cursor-grabbing" : "cursor-zoom-in"
-        )}
+        className="relative max-w-[90vw] max-h-[90vh] overflow-hidden cursor-default"
         onClick={(e) => e.stopPropagation()}
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onMouseLeave={handleMouseUp}
       >
-        <img
-          src={src}
-          alt={alt}
-          className="max-w-full max-h-[90vh] object-contain transition-transform duration-150"
+        <div
+          className="relative inline-block"
           style={{
-            transform: `translate(${position.x}px, ${position.y}px) scale(${scale})`,
+            transform: `scale(${scale})`,
+            transformOrigin: 'center center',
           }}
-          draggable={false}
-        />
-      </div>
+        >
+          <img
+            ref={imageRef}
+            src={src}
+            alt={alt}
+            className={cn(
+              "max-w-full max-h-[80vh] object-contain transition-transform duration-150",
+              activeTool === 'text' ? "cursor-text" : ""
+            )}
+            draggable={false}
+            onClick={handleImageClick}
+          />
 
-      <div className="absolute bottom-4 left-1/2 -translate-x-1/2 text-white/60 text-sm">
-        滚轮缩放 · 拖拽移动 · ESC关闭
+          {/* 绘画画布 */}
+          <canvas
+            ref={canvasRef}
+            className={cn(
+              "absolute inset-0 w-full h-full",
+              activeTool === 'brush' ? "cursor-crosshair" : "pointer-events-none"
+            )}
+            onMouseDown={handleCanvasMouseDown}
+            onMouseMove={handleCanvasMouseMove}
+            onMouseUp={handleCanvasMouseUp}
+            onMouseLeave={handleCanvasMouseUp}
+            onTouchStart={handleCanvasTouchStart}
+            onTouchMove={handleCanvasTouchMove}
+            onTouchEnd={handleCanvasTouchEnd}
+          />
+
+          {/* 画笔颜色选择器 - 显示在工具栏正上方 */}
+          {activeTool === 'brush' && (
+            <div
+              className="absolute left-1/2 -translate-x-1/2 z-20 pointer-events-auto"
+              style={{
+                bottom: `calc(60px - ${toolbarPosition.y}px)`,
+              }}
+            >
+              <div className="flex items-center gap-3 rounded-full bg-[#1a1a1a]/95 px-4 py-2.5 shadow-xl backdrop-blur-md border border-white/10 mb-3">
+                {BRUSH_COLORS.map((color) => (
+                  <button
+                    key={color.name}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedColor(color.value);
+                    }}
+                    className={cn(
+                      "w-8 h-8 rounded-full transition-all duration-200 flex-shrink-0",
+                      selectedColor === color.value
+                        ? "ring-2 ring-white ring-offset-2 ring-offset-[#1a1a1a] scale-110 shadow-lg"
+                        : "hover:scale-105 hover:shadow-md"
+                    )}
+                    style={{ backgroundColor: color.value }}
+                    title={color.name}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 文字颜色选择器 - 显示在工具栏正上方 */}
+          {showTextColorPicker && activeTool === 'text' && (
+            <div
+              className="absolute left-1/2 -translate-x-1/2 z-20 pointer-events-auto"
+              style={{
+                bottom: `calc(60px - ${toolbarPosition.y}px)`,
+              }}
+            >
+              <div className="flex items-center gap-3 rounded-full bg-[#1a1a1a]/95 px-4 py-2.5 shadow-xl backdrop-blur-md border border-white/10 mb-3">
+                {BRUSH_COLORS.map((color) => (
+                  <button
+                    key={color.name}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedTextColor(color.value);
+                    }}
+                    className={cn(
+                      "w-8 h-8 rounded-full transition-all duration-200 flex-shrink-0",
+                      selectedTextColor === color.value
+                        ? "ring-2 ring-white ring-offset-2 ring-offset-[#1a1a1a] scale-110 shadow-lg"
+                        : "hover:scale-105 hover:shadow-md"
+                    )}
+                    style={{ backgroundColor: color.value }}
+                    title={color.name}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 已保存的文字框 */}
+          {textBoxes.map((textBox) => (
+            <div
+              key={textBox.id}
+              className="absolute pointer-events-none select-none"
+              style={{
+                left: `${(textBox.x / (imageRef.current?.naturalWidth || 1)) * 100}%`,
+                top: `${(textBox.y / (imageRef.current?.naturalHeight || 1)) * 100}%`,
+                color: textBox.color,
+                fontSize: `${textBox.fontSize}px`,
+                fontWeight: 500,
+                textShadow: '0 1px 3px rgba(0,0,0,0.5)',
+                whiteSpace: 'nowrap',
+                transform: 'translate(0, -100%)',
+                lineHeight: 1.2,
+                maxWidth: '100%',
+                overflow: 'visible',
+              }}
+            >
+              {textBox.text}
+            </div>
+          ))}
+
+          {/* 活跃的文字输入 */}
+          {activeTextInput && imageRef.current && (
+            <div
+              className="absolute z-30"
+              style={{
+                left: `${(activeTextInput.x / imageRef.current.naturalWidth) * 100}%`,
+                top: `${(activeTextInput.y / imageRef.current.naturalHeight) * 100}%`,
+                transform: 'translate(0, -100%)',
+                maxWidth: '100%',
+              }}
+            >
+              <input
+                ref={textInputRef}
+                type="text"
+                value={activeTextInput.text}
+                onChange={handleTextInputChange}
+                onKeyDown={handleTextInputKeyDown}
+                onBlur={saveActiveText}
+                className="bg-transparent border-none outline-none text-white text-2xl font-medium whitespace-nowrap min-w-[100px] max-w-full"
+                style={{
+                  color: selectedTextColor,
+                  textShadow: '0 1px 3px rgba(0,0,0,0.5)',
+                  caretColor: selectedTextColor,
+                  width: 'auto',
+                }}
+                placeholder=""
+                autoFocus
+              />
+            </div>
+          )}
+
+          <div
+            className="absolute flex items-center gap-1 rounded-full bg-[#1a1a1a]/90 px-2 py-2 shadow-lg backdrop-blur-sm z-10"
+            style={{
+              left: `calc(50% + ${toolbarPosition.x}px)`,
+              top: `calc(100% - 60px + ${toolbarPosition.y}px)`,
+              transform: 'translateX(-50%)',
+              cursor: isDraggingToolbar ? 'grabbing' : 'grab',
+            }}
+          >
+            <button
+              className={cn(
+                "flex h-10 w-10 items-center justify-center rounded-full transition-all duration-200",
+                activeTool === 'drag'
+                  ? "bg-[#2563eb] text-white"
+                  : "text-white/60 hover:text-white"
+              )}
+              title="拖动"
+              onMouseDown={handleToolbarMouseDown}
+              onClick={() => setActiveTool('drag')}
+            >
+              <svg width="16" height="18" viewBox="0 0 16 18" fill="currentColor">
+                <circle cx="4" cy="3" r="1.8" />
+                <circle cx="12" cy="3" r="1.8" />
+                <circle cx="4" cy="9" r="1.8" />
+                <circle cx="12" cy="9" r="1.8" />
+                <circle cx="4" cy="15" r="1.8" />
+                <circle cx="12" cy="15" r="1.8" />
+              </svg>
+            </button>
+
+            <button
+              className={cn(
+                "flex h-10 w-10 items-center justify-center rounded-full transition-all duration-200 overflow-hidden",
+                activeTool === 'brush'
+                  ? "bg-[#2563eb] ring-2 ring-white/50"
+                  : "bg-white/10 hover:bg-white/20"
+              )}
+              title="画笔"
+              onClick={() => setActiveTool(activeTool === 'brush' ? null : 'brush')}
+            >
+              <img
+                src="/images/brush-icon.png"
+                alt="画笔"
+                className="h-6 w-6 object-contain"
+              />
+            </button>
+
+            <button
+              className={cn(
+                "flex h-10 w-10 items-center justify-center rounded-full transition-all duration-200",
+                activeTool === 'text'
+                  ? "bg-[#2563eb] text-white"
+                  : "text-white/60 hover:text-white"
+              )}
+              title="文字"
+              onClick={handleTextToolToggle}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M4 7V5h16v2" />
+                <path d="M12 5v14" />
+                <path d="M8 19h8" />
+              </svg>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -439,6 +1141,21 @@ function ContestPageContent() {
     setPreviewImage({ src: imageUrl, alt: `AI生成的图片 ${index + 1}` });
   }, []);
 
+  // 处理完成图片编辑
+  const handleCompleteEdit = useCallback((editedImageBase64: string) => {
+    // 将编辑后的图片添加到上传图片列表，效果等同于手动上传
+    setUploadedImages((prev) => {
+      // 限制最多5张图片
+      if (prev.length >= 5) {
+        alert('最多只能上传 5 张图片，请先删除一些图片后再试');
+        return prev;
+      }
+      return [...prev, editedImageBase64];
+    });
+    // 清空预览
+    setPreviewImage(null);
+  }, []);
+
   const handleImageUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
@@ -507,6 +1224,7 @@ function ContestPageContent() {
         alt={previewImage?.alt || ''}
         isOpen={!!previewImage}
         onClose={() => setPreviewImage(null)}
+        onComplete={handleCompleteEdit}
       />
 
       <div className='flex flex-1 pt-[80px]'>
@@ -599,11 +1317,15 @@ function ContestPageContent() {
                   ) : (
                     <div className='flex flex-col gap-3'>
                       <div className='flex items-center gap-3'>
-                        <div className='flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-[#f59e0b] to-[#f97316]'>
-                          <span className='text-sm font-semibold text-white'>G</span>
+                        <div className='flex h-9 w-9 items-center justify-center rounded-full overflow-hidden bg-gradient-to-br from-[#60a5fa] to-[#a78bfa]'>
+                          <img
+                            src="/images/avatar.png"
+                            alt="Agent-表情包"
+                            className='h-full w-full object-cover'
+                          />
                         </div>
                         <div className='flex flex-col'>
-                          <span className='text-sm font-medium text-[#1e293b]'>Gemini</span>
+                          <span className='text-sm font-medium text-[#1e293b]'>Agent-表情包</span>
                           {message.duration && (
                             <span className='text-xs text-[#94a3b8]'>用时 {message.duration}</span>
                           )}
@@ -620,12 +1342,16 @@ function ContestPageContent() {
                         {message.images && message.images.length > 0 && (
                           <div className='grid grid-cols-2 gap-3 message-images'>
                             {message.images.map((img, idx) => (
-                              <div key={idx} className='relative overflow-hidden rounded-3xl bg-[#f1f5f9] group'>
+                              <div
+                                key={idx}
+                                className='relative overflow-hidden rounded-3xl bg-[#f1f5f9] group cursor-pointer'
+                                onClick={() => handlePreviewImage(img, idx)}
+                              >
                                 <div>
                                   <img
                                     src={img}
                                     alt={`AI生成的图片 ${idx + 1}`}
-                                    className='h-auto w-full object-cover transition-transform duration-300 group-hover:scale-105'
+                                    className='h-auto w-full object-cover transition-transform duration-300 group-hover:scale-105 pointer-events-none'
                                     loading='lazy'
                                     crossOrigin='anonymous'
                                     onError={(e) => {
@@ -673,11 +1399,15 @@ function ContestPageContent() {
               {isGenerating && (
                 <div className='flex flex-col gap-3'>
                   <div className='flex items-center gap-3'>
-                    <div className='flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-[#f59e0b] to-[#f97316]'>
-                      <span className='text-sm font-semibold text-white'>G</span>
+                    <div className='flex h-9 w-9 items-center justify-center rounded-full overflow-hidden bg-gradient-to-br from-[#60a5fa] to-[#a78bfa]'>
+                      <img
+                        src="/images/avatar.png"
+                        alt="Agent-表情包"
+                        className='h-full w-full object-cover'
+                      />
                     </div>
                     <div className='flex flex-col'>
-                      <span className='text-sm font-medium text-[#1e293b]'>Gemini</span>
+                      <span className='text-sm font-medium text-[#1e293b]'>Agent-表情包</span>
                       <span className='text-xs text-[#94a3b8]'>生成中...</span>
                     </div>
                   </div>
@@ -700,11 +1430,16 @@ function ContestPageContent() {
                 <div className='flex gap-2 mb-3 flex-wrap max-h-[100px] overflow-y-auto scrollbar-thin scrollbar-thumb-gray-300 scrollbar-track-transparent'>
                   {uploadedImages.map((img, index) => (
                     <div key={index} className='relative group shrink-0'>
-                      <img
-                        src={img}
-                        alt={`Uploaded preview ${index + 1}`}
-                        className='h-16 w-16 object-cover rounded-lg border border-[#e2e8f0]'
-                      />
+                      <div
+                        className='cursor-pointer'
+                        onClick={() => handlePreviewImage(img, index)}
+                      >
+                        <img
+                          src={img}
+                          alt={`Uploaded preview ${index + 1}`}
+                          className='h-16 w-16 object-cover rounded-lg border border-[#e2e8f0] hover:opacity-80 transition-opacity'
+                        />
+                      </div>
                       <button
                         onClick={() => handleRemoveUploadedImage(index)}
                         className='absolute -top-2 -right-2 h-5 w-5 bg-red-500 text-white rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity'
