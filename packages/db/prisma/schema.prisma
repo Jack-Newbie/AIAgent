@@ -178,29 +178,38 @@ model TextToImageData {
   id             String   @id @default(cuid())
   userId         String
   user           User     @relation(fields: [userId], references: [id])
-  prompt         String
-  imageUrl       String
-  firstImageUrl  String?
-  conversationId String?
+
+  // 关联对话（一个对话对应一条记录）
+  conversationId String   @unique
+  conversation   Conversation @relation(fields: [conversationId], references: [id])
+
+  // 聚合数据：存储该对话中所有的提示词-图片对
+  // 新结构: [{prompt: string, userImages: string[], imageUrl: string, createdAt: string}, ...]
+  generations    Json
+
+  // 统计信息
+  generationCount Int     @default(0)
+
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
   @@index([userId])
-  @@index([createdAt])
   @@index([conversationId])
+  @@index([createdAt])
 }
 
 model Conversation {
-  id          String    @id @default(cuid())
-  userId      String
-  user        User      @relation("UserConversations", fields: [userId], references: [id])
-  trackId     String?   // 关联的赛道，null 表示通用对话
-  track       Track?    @relation(fields: [trackId], references: [id])
-  title       String    @default("新对话")
-  messages    Message[]
-  isActive    Boolean   @default(true)
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  id             String            @id @default(cuid())
+  userId         String
+  user           User              @relation("UserConversations", fields: [userId], references: [id])
+  trackId        String?           // 关联的赛道，null 表示通用对话
+  track          Track?            @relation(fields: [trackId], references: [id])
+  title          String            @default("新对话")
+  messages       Message[]
+  textToImages   TextToImageData[] // 关联的文生图记录
+  isActive       Boolean           @default(true)
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
 
   @@index([userId])
   @@index([userId, updatedAt])

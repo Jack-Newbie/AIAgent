@@ -18,10 +18,9 @@ export const API_ENDPOINTS = {
     TEXT_TO_IMAGE: {
         LIST: '/admin/text-to-image',
         DETAIL: (id: string) => `/admin/text-to-image/${id}`,
-        CREATE: '/admin/text-to-image',
-        UPDATE: (id: string) => `/admin/text-to-image/${id}`,
         DELETE: (id: string) => `/admin/text-to-image/${id}`,
         BATCH_DELETE: '/admin/text-to-image/batch-delete',
+        DELETE_GENERATION: (id: string, index: number) => `/admin/text-to-image/${id}/generations/${index}`,
     },
     TRACKS: {
         LIST: '/admin/tracks',

@@ -175,22 +175,6 @@ export const adminApi = {
         return response.json();
     },
 
-    createTextToImage: async (data: { userId: string; prompt: string; imageUrl: string }) => {
-        const response = await fetchWithCredentials(API_ENDPOINTS.TEXT_TO_IMAGE.CREATE, {
-            method: 'POST',
-            body: JSON.stringify(data),
-        });
-        return response.json();
-    },
-
-    updateTextToImage: async (id: string, data: { prompt?: string; imageUrl?: string }) => {
-        const response = await fetchWithCredentials(API_ENDPOINTS.TEXT_TO_IMAGE.UPDATE(id), {
-            method: 'PATCH',
-            body: JSON.stringify(data),
-        });
-        return response.json();
-    },
-
     deleteTextToImage: async (id: string) => {
         const response = await fetchWithCredentials(API_ENDPOINTS.TEXT_TO_IMAGE.DELETE(id), {
             method: 'DELETE',
@@ -202,6 +186,13 @@ export const adminApi = {
         const response = await fetchWithCredentials(API_ENDPOINTS.TEXT_TO_IMAGE.BATCH_DELETE, {
             method: 'POST',
             body: JSON.stringify({ ids }),
+        });
+        return response.json();
+    },
+
+    deleteTextToImageGeneration: async (id: string, index: number) => {
+        const response = await fetchWithCredentials(API_ENDPOINTS.TEXT_TO_IMAGE.DELETE_GENERATION(id, index), {
+            method: 'DELETE',
         });
         return response.json();
     },

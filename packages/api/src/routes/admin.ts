@@ -826,16 +826,7 @@ admin.get('/community-stats', authMiddleware, async (c) => {
 });
 
 // 文生图数据管理
-const textToImageSchema = z.object({
-    userId: z.string(),
-    prompt: z.string().min(1),
-    imageUrl: z.string().url(),
-});
-
-const updateTextToImageSchema = z.object({
-    prompt: z.string().min(1).optional(),
-    imageUrl: z.string().url().optional(),
-});
+// 注意：现在一个对话对应一条记录，generations 字段存储所有提示词-图片对
 
 admin.get('/text-to-image', authMiddleware, async (c) => {
     try {
@@ -845,15 +836,16 @@ admin.get('/text-to-image', authMiddleware, async (c) => {
         const sortBy = c.req.query('sortBy') || 'createdAt';
         const sortOrder = c.req.query('sortOrder') || 'desc';
 
-        const where = search
-            ? {
-                OR: [
-                    { prompt: { contains: search, mode: 'insensitive' as const } },
-                    { user: { username: { contains: search, mode: 'insensitive' as const } } },
-                    { user: { email: { contains: search, mode: 'insensitive' as const } } },
-                ],
-            }
-            : {};
+        // 构建查询条件
+        const where: Prisma.TextToImageDataWhereInput = {};
+
+        if (search) {
+            where.OR = [
+                { user: { username: { contains: search, mode: 'insensitive' as const } } },
+                { user: { email: { contains: search, mode: 'insensitive' as const } } },
+                { conversation: { title: { contains: search, mode: 'insensitive' as const } } },
+            ];
+        }
 
         const [data, total] = await Promise.all([
             prisma.textToImageData.findMany({
@@ -870,13 +862,31 @@ admin.get('/text-to-image', authMiddleware, async (c) => {
                             avatar: true,
                         },
                     },
+                    conversation: {
+                        select: {
+                            id: true,
+                            title: true,
+                        },
+                    },
                 },
             }),
             prisma.textToImageData.count({ where }),
         ]);
 
+        // 格式化返回数据
+        const formattedData = data.map(item => ({
+            id: item.id,
+            userId: item.userId,
+            user: item.user,
+            conversationId: item.conversationId,
+            conversation: item.conversation,
+            generationCount: item.generationCount,
+            createdAt: item.createdAt,
+            updatedAt: item.updatedAt,
+        }));
+
         return c.json({
-            data,
+            data: formattedData,
             pagination: {
                 page,
                 pageSize,
@@ -904,6 +914,13 @@ admin.get('/text-to-image/:id', authMiddleware, async (c) => {
                         avatar: true,
                     },
                 },
+                conversation: {
+                    select: {
+                        id: true,
+                        title: true,
+                        createdAt: true,
+                    },
+                },
             },
         });
 
@@ -911,52 +928,31 @@ admin.get('/text-to-image/:id', authMiddleware, async (c) => {
             return c.json({ error: '记录不存在' }, 404);
         }
 
-        return c.json({ data: record });
+        // 格式化返回数据
+        const formattedData = {
+            id: record.id,
+            userId: record.userId,
+            user: record.user,
+            conversationId: record.conversationId,
+            conversation: record.conversation,
+            generations: record.generations as Array<{
+                prompt: string;
+                imageUrl: string;
+                createdAt: string;
+            }>,
+            generationCount: record.generationCount,
+            createdAt: record.createdAt,
+            updatedAt: record.updatedAt,
+        };
+
+        return c.json({ data: formattedData });
     } catch (error) {
         console.error('Get text-to-image detail error:', error);
         return c.json({ error: '服务器错误' }, 500);
     }
 });
 
-admin.post('/text-to-image', authMiddleware, async (c) => {
-    try {
-        const body = await c.req.json();
-        const { userId, prompt, imageUrl } = textToImageSchema.parse(body);
-
-        // 验证用户是否存在
-        const user = await prisma.user.findUnique({ where: { id: userId } });
-        if (!user) {
-            return c.json({ error: '用户不存在' }, 400);
-        }
-
-        const record = await prisma.textToImageData.create({
-            data: {
-                userId,
-                prompt,
-                imageUrl,
-            },
-            include: {
-                user: {
-                    select: {
-                        id: true,
-                        username: true,
-                        email: true,
-                        avatar: true,
-                    },
-                },
-            },
-        });
-
-        return c.json({ message: '创建成功', data: record }, 201);
-    } catch (error) {
-        if (error instanceof z.ZodError) {
-            return c.json({ error: '参数错误', details: error.errors }, 400);
-        }
-        console.error('Create text-to-image error:', error);
-        return c.json({ error: '服务器错误' }, 500);
-    }
-});
-
+// 批量删除文生图记录（删除整个对话的记录）
 admin.post('/text-to-image/batch-delete', authMiddleware, async (c) => {
     try {
         const body = await c.req.json();
@@ -980,45 +976,7 @@ admin.post('/text-to-image/batch-delete', authMiddleware, async (c) => {
     }
 });
 
-admin.patch('/text-to-image/:id', authMiddleware, async (c) => {
-    try {
-        const id = c.req.param('id');
-        const body = await c.req.json();
-        const { prompt, imageUrl } = updateTextToImageSchema.parse(body);
-
-        const existing = await prisma.textToImageData.findUnique({ where: { id } });
-        if (!existing) {
-            return c.json({ error: '记录不存在' }, 404);
-        }
-
-        const record = await prisma.textToImageData.update({
-            where: { id },
-            data: {
-                ...(prompt && { prompt }),
-                ...(imageUrl && { imageUrl }),
-            },
-            include: {
-                user: {
-                    select: {
-                        id: true,
-                        username: true,
-                        email: true,
-                        avatar: true,
-                    },
-                },
-            },
-        });
-
-        return c.json({ message: '更新成功', data: record });
-    } catch (error) {
-        if (error instanceof z.ZodError) {
-            return c.json({ error: '参数错误', details: error.errors }, 400);
-        }
-        console.error('Update text-to-image error:', error);
-        return c.json({ error: '服务器错误' }, 500);
-    }
-});
-
+// 删除整个对话的文生图记录
 admin.delete('/text-to-image/:id', authMiddleware, async (c) => {
     try {
         const id = c.req.param('id');
@@ -1031,6 +989,57 @@ admin.delete('/text-to-image/:id', authMiddleware, async (c) => {
         return c.json({ message: '删除成功' });
     } catch (error) {
         console.error('Delete text-to-image error:', error);
+        return c.json({ error: '服务器错误' }, 500);
+    }
+});
+
+// 删除单条 generation
+admin.delete('/text-to-image/:id/generations/:index', authMiddleware, async (c) => {
+    try {
+        const id = c.req.param('id');
+        const indexParam = c.req.param('index');
+        const index = parseInt(indexParam || '0');
+
+        if (isNaN(index) || index < 0) {
+            return c.json({ error: '无效的索引' }, 400);
+        }
+
+        const existing = await prisma.textToImageData.findUnique({ where: { id } });
+        if (!existing) {
+            return c.json({ error: '记录不存在' }, 404);
+        }
+
+        const generations = (existing.generations as any[]) || [];
+
+        if (index >= generations.length) {
+            return c.json({ error: '索引超出范围' }, 400);
+        }
+
+        // 删除指定索引的 generation
+        generations.splice(index, 1);
+
+        if (generations.length === 0) {
+            // 如果删除后没有数据了，删除整个记录
+            await prisma.textToImageData.delete({ where: { id } });
+            return c.json({ message: '删除成功，该对话已无文生图数据' });
+        } else {
+            // 更新记录
+            const updated = await prisma.textToImageData.update({
+                where: { id },
+                data: {
+                    generations,
+                    generationCount: generations.length,
+                },
+            });
+            return c.json({
+                message: '删除成功',
+                data: {
+                    generationCount: updated.generationCount,
+                },
+            });
+        }
+    } catch (error) {
+        console.error('Delete generation error:', error);
         return c.json({ error: '服务器错误' }, 500);
     }
 });

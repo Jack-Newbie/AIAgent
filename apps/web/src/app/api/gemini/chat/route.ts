@@ -303,19 +303,46 @@ export async function POST(request: NextRequest) {
             });
         }
 
+        // 保存文生图数据（如果生成了图片）
         if (generatedImages.length > 0) {
-            const firstImageUrl = generatedImages[0];
-            const lastImageUrl = generatedImages[generatedImages.length - 1];
-
-            await prisma.textToImageData.create({
-                data: {
-                    userId,
-                    prompt,
-                    imageUrl: lastImageUrl,
-                    firstImageUrl,
-                    conversationId: conversationIdForClosure,
-                },
+            // 查找是否已存在该对话的文生图记录
+            const existingRecord = await prisma.textToImageData.findUnique({
+                where: { conversationId: conversationIdForClosure }
             });
+
+            // 获取当前用户消息的图片作为 userImages
+            const userImages = currentImages || [];
+
+            const newGeneration = {
+                prompt,
+                userImages,
+                imageUrl: generatedImages[0],
+                createdAt: new Date().toISOString()
+            };
+
+            if (existingRecord) {
+                // 已存在，追加到 generations 数组
+                const generations = (existingRecord.generations as any[]) || [];
+                generations.push(newGeneration);
+
+                await prisma.textToImageData.update({
+                    where: { conversationId: conversationIdForClosure },
+                    data: {
+                        generations,
+                        generationCount: generations.length
+                    }
+                });
+            } else {
+                // 不存在，创建新记录
+                await prisma.textToImageData.create({
+                    data: {
+                        userId,
+                        conversationId: conversationIdForClosure,
+                        generations: [newGeneration],
+                        generationCount: 1
+                    }
+                });
+            }
         }
 
         return NextResponse.json({

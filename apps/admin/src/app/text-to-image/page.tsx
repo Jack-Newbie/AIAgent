@@ -6,12 +6,11 @@ import { Header } from '@/components/layout/header';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { adminApi } from '@/lib/api';
 import { useDebounce } from '@/lib/useDebounce';
 import { ConfirmDialog } from '@/components/confirm-dialog';
-import { textToImageSchema, textToImageUpdateSchema, formatZodError } from '@/lib/validations';
+import { ImagePreviewDialog } from '@/components/image-preview-dialog';
 import {
     Table,
     TableBody,
@@ -24,31 +23,16 @@ import {
     Dialog,
     DialogContent,
     DialogDescription,
-    DialogFooter,
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
-import {
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue,
-} from '@/components/ui/select';
-import { Textarea } from '@/components/ui/textarea';
-import { Label } from '@/components/ui/label';
 import {
     Search,
     Trash2,
     ChevronLeft,
     ChevronRight,
-    Image as ImageIcon,
-    FileText,
-    Plus,
-    ZoomIn,
-    ZoomOut,
-    Copy,
-    Check,
+    Eye,
+    MessageSquare,
 } from 'lucide-react';
 
 interface User {
@@ -58,14 +42,31 @@ interface User {
     avatar: string | null;
 }
 
+interface Conversation {
+    id: string;
+    title: string;
+}
+
+interface Generation {
+    prompt: string;
+    userImages: string[];
+    imageUrl: string;
+    createdAt: string;
+}
+
 interface TextToImageData {
     id: string;
     userId: string;
     user: User;
-    prompt: string;
-    imageUrl: string;
+    conversationId: string;
+    conversation: Conversation;
+    generationCount: number;
     createdAt: string;
     updatedAt: string;
+}
+
+interface TextToImageDetail extends TextToImageData {
+    generations: Generation[];
 }
 
 interface Pagination {
@@ -87,29 +88,20 @@ export default function TextToImagePage() {
 
     // 模态框状态
     const [selectedItem, setSelectedItem] = useState<TextToImageData | null>(null);
+    const [selectedDetail, setSelectedDetail] = useState<TextToImageDetail | null>(null);
     const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
     const [isBatchDeleteDialogOpen, setIsBatchDeleteDialogOpen] = useState(false);
+    const [isDetailDialogOpen, setIsDetailDialogOpen] = useState(false);
+    const [isDeleteGenerationDialogOpen, setIsDeleteGenerationDialogOpen] = useState(false);
+    const [selectedGenerationIndex, setSelectedGenerationIndex] = useState<number | null>(null);
+
+    // 图片预览状态
     const [isImagePreviewOpen, setIsImagePreviewOpen] = useState(false);
-    const [isPromptPreviewOpen, setIsPromptPreviewOpen] = useState(false);
-    const [isFormDialogOpen, setIsFormDialogOpen] = useState(false);
-    const [isEditing, setIsEditing] = useState(false);
+    const [previewImageUrl, setPreviewImageUrl] = useState('');
 
     // 批量选择状态
     const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set());
 
-    // 图片预览缩放
-    const [imageScale, setImageScale] = useState(1);
-
-    // 复制状态
-    const [copied, setCopied] = useState(false);
-
-    // 表单数据
-    const [formData, setFormData] = useState({
-        userId: '',
-        prompt: '',
-        imageUrl: '',
-    });
-    const [formErrors, setFormErrors] = useState<Record<string, string>>({});
     const abortControllerRef = useRef<AbortController | null>(null);
     const debouncedSearch = useDebounce(search, 300);
 
@@ -170,6 +162,24 @@ export default function TextToImagePage() {
         }
     };
 
+    const handleDeleteGeneration = async () => {
+        if (!selectedDetail || selectedGenerationIndex === null) return;
+        try {
+            await adminApi.deleteTextToImageGeneration(selectedDetail.id, selectedGenerationIndex);
+            setIsDeleteGenerationDialogOpen(false);
+            setSelectedGenerationIndex(null);
+            // 刷新详情
+            const detail = await adminApi.getTextToImageDetail(selectedDetail.id);
+            if (detail.data) {
+                setSelectedDetail(detail.data);
+            }
+            // 刷新列表
+            fetchData();
+        } catch (error) {
+            console.error('Failed to delete generation:', error);
+        }
+    };
+
     const handleToggleSelect = (id: string) => {
         setSelectedItems(prev => {
             const next = new Set(prev);
@@ -190,106 +200,38 @@ export default function TextToImagePage() {
         }
     };
 
-    const handleOpenImagePreview = (item: TextToImageData) => {
+    const handleOpenDetail = async (item: TextToImageData) => {
         setSelectedItem(item);
-        setImageScale(1);
-        setIsImagePreviewOpen(true);
-    };
-
-    const handleOpenPromptPreview = (item: TextToImageData) => {
-        setSelectedItem(item);
-        setCopied(false);
-        setIsPromptPreviewOpen(true);
-    };
-
-    const handleZoomIn = () => {
-        setImageScale((prev) => Math.min(prev + 0.25, 3));
-    };
-
-    const handleZoomOut = () => {
-        setImageScale((prev) => Math.max(prev - 0.25, 0.5));
-    };
-
-    const handleCopyPrompt = async () => {
-        if (!selectedItem) return;
         try {
-            await navigator.clipboard.writeText(selectedItem.prompt);
-            setCopied(true);
-            setTimeout(() => setCopied(false), 2000);
-        } catch (error) {
-            console.error('Failed to copy:', error);
-        }
-    };
-
-    const handleOpenCreate = () => {
-        setIsEditing(false);
-        setFormData({ userId: '', prompt: '', imageUrl: '' });
-        setFormErrors({});
-        setIsFormDialogOpen(true);
-    };
-
-    const handleOpenEdit = (item: TextToImageData) => {
-        setIsEditing(true);
-        setSelectedItem(item);
-        setFormData({
-            userId: item.userId,
-            prompt: item.prompt,
-            imageUrl: item.imageUrl,
-        });
-        setFormErrors({});
-        setIsFormDialogOpen(true);
-    };
-
-    const validateForm = () => {
-        const schema = isEditing ? textToImageUpdateSchema : textToImageSchema;
-        const dataToValidate = isEditing
-            ? { prompt: formData.prompt, imageUrl: formData.imageUrl }
-            : formData;
-
-        const result = schema.safeParse(dataToValidate);
-        if (!result.success) {
-            setFormErrors(formatZodError(result.error));
-            return false;
-        }
-        setFormErrors({});
-        return true;
-    };
-
-    const handleSubmit = async (e: React.FormEvent) => {
-        e.preventDefault();
-        if (!validateForm()) return;
-
-        try {
-            if (isEditing && selectedItem) {
-                await adminApi.updateTextToImage(selectedItem.id, {
-                    prompt: formData.prompt,
-                    imageUrl: formData.imageUrl,
-                });
-            } else {
-                await adminApi.createTextToImage(formData);
+            const response = await adminApi.getTextToImageDetail(item.id);
+            if (response.data) {
+                setSelectedDetail(response.data);
+                setIsDetailDialogOpen(true);
             }
-            setIsFormDialogOpen(false);
-            fetchData();
         } catch (error) {
-            console.error('Failed to save:', error);
+            console.error('Failed to fetch detail:', error);
         }
     };
 
-    // 截断提示词显示
-    const truncatePrompt = (prompt: string, maxLength = 40) => {
-        if (prompt.length <= maxLength) return prompt;
-        return prompt.slice(0, maxLength) + '...';
+    const handleOpenDeleteGeneration = (index: number) => {
+        setSelectedGenerationIndex(index);
+        setIsDeleteGenerationDialogOpen(true);
+    };
+
+    // 打开图片预览
+    const handleOpenImagePreview = (imageUrl: string) => {
+        setPreviewImageUrl(imageUrl);
+        setIsImagePreviewOpen(true);
     };
 
     // 键盘ESC关闭模态框
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
             if (e.key === 'Escape') {
-                setIsImagePreviewOpen(false);
-                setIsPromptPreviewOpen(false);
-                setIsFormDialogOpen(false);
+                setIsDetailDialogOpen(false);
                 setIsDeleteDialogOpen(false);
                 setIsBatchDeleteDialogOpen(false);
+                setIsDeleteGenerationDialogOpen(false);
             }
         };
         window.addEventListener('keydown', handleKeyDown);
@@ -306,7 +248,7 @@ export default function TextToImagePage() {
                         <div className="flex items-center justify-between">
                             <div>
                                 <h1 className="text-2xl font-bold">文生图数据</h1>
-                                <p className="text-muted-foreground mt-1">管理用户-提示词-图片关联数据</p>
+                                <p className="text-muted-foreground mt-1">管理对话级别的文生图数据</p>
                             </div>
                             <div className="flex items-center gap-2">
                                 {selectedItems.size > 0 && (
@@ -339,8 +281,8 @@ export default function TextToImagePage() {
                                                 />
                                             </TableHead>
                                             <TableHead>用户信息</TableHead>
-                                            <TableHead>图片预览</TableHead>
-                                            <TableHead>提示词预览</TableHead>
+                                            <TableHead>对话标题</TableHead>
+                                            <TableHead>生成次数</TableHead>
                                             <TableHead className="text-right">操作</TableHead>
                                         </TableRow>
                                     </TableHeader>
@@ -358,8 +300,8 @@ export default function TextToImagePage() {
                                                             </div>
                                                         </div>
                                                     </TableCell>
-                                                    <TableCell><Skeleton className="h-8 w-20" /></TableCell>
-                                                    <TableCell><Skeleton className="h-8 w-20" /></TableCell>
+                                                    <TableCell><Skeleton className="h-4 w-32" /></TableCell>
+                                                    <TableCell><Skeleton className="h-4 w-16" /></TableCell>
                                                     <TableCell><Skeleton className="h-8 w-16" /></TableCell>
                                                 </TableRow>
                                             ))
@@ -394,38 +336,38 @@ export default function TextToImagePage() {
                                                         </div>
                                                     </TableCell>
                                                     <TableCell>
-                                                        <Button
-                                                            variant="outline"
-                                                            size="sm"
-                                                            className="gap-1"
-                                                            onClick={() => handleOpenImagePreview(item)}
-                                                        >
-                                                            <ImageIcon className="h-3.5 w-3.5" />
-                                                            预览
-                                                        </Button>
+                                                        <div className="flex items-center gap-2">
+                                                            <MessageSquare className="h-4 w-4 text-muted-foreground" />
+                                                            <span>{item.conversation?.title || '未命名对话'}</span>
+                                                        </div>
                                                     </TableCell>
                                                     <TableCell>
-                                                        <Button
-                                                            variant="outline"
-                                                            size="sm"
-                                                            className="gap-1"
-                                                            onClick={() => handleOpenPromptPreview(item)}
-                                                        >
-                                                            <FileText className="h-3.5 w-3.5" />
-                                                            查看
-                                                        </Button>
+                                                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800">
+                                                            {item.generationCount} 次
+                                                        </span>
                                                     </TableCell>
                                                     <TableCell className="text-right">
-                                                        <Button
-                                                            variant="ghost"
-                                                            size="icon"
-                                                            onClick={() => {
-                                                                setSelectedItem(item);
-                                                                setIsDeleteDialogOpen(true);
-                                                            }}
-                                                        >
-                                                            <Trash2 className="h-4 w-4 text-destructive" />
-                                                        </Button>
+                                                        <div className="flex items-center justify-end gap-2">
+                                                            <Button
+                                                                variant="outline"
+                                                                size="sm"
+                                                                className="gap-1"
+                                                                onClick={() => handleOpenDetail(item)}
+                                                            >
+                                                                <Eye className="h-3.5 w-3.5" />
+                                                                详情
+                                                            </Button>
+                                                            <Button
+                                                                variant="ghost"
+                                                                size="icon"
+                                                                onClick={() => {
+                                                                    setSelectedItem(item);
+                                                                    setIsDeleteDialogOpen(true);
+                                                                }}
+                                                            >
+                                                                <Trash2 className="h-4 w-4 text-destructive" />
+                                                            </Button>
+                                                        </div>
                                                     </TableCell>
                                                 </TableRow>
                                             ))
@@ -469,7 +411,7 @@ export default function TextToImagePage() {
                 open={isDeleteDialogOpen}
                 onOpenChange={setIsDeleteDialogOpen}
                 title="确认删除"
-                description="确定要删除这条文生图数据吗？此操作不可撤销。"
+                description="确定要删除这条文生图数据吗？此操作将删除该对话的所有生成记录，不可撤销。"
                 onConfirm={handleDelete}
                 confirmText="删除"
                 variant="destructive"
@@ -486,133 +428,123 @@ export default function TextToImagePage() {
                 variant="destructive"
             />
 
-            {/* 图片预览模态框 */}
-            <Dialog open={isImagePreviewOpen} onOpenChange={setIsImagePreviewOpen}>
+            {/* 删除单条 generation 确认对话框 */}
+            <ConfirmDialog
+                open={isDeleteGenerationDialogOpen}
+                onOpenChange={setIsDeleteGenerationDialogOpen}
+                title="确认删除"
+                description="确定要删除这条生成记录吗？此操作不可撤销。"
+                onConfirm={handleDeleteGeneration}
+                confirmText="删除"
+                variant="destructive"
+            />
+
+            {/* 详情模态框 */}
+            <Dialog open={isDetailDialogOpen} onOpenChange={setIsDetailDialogOpen}>
                 <DialogContent className="max-w-4xl max-h-[90vh] overflow-hidden">
                     <DialogHeader>
-                        <DialogTitle className="flex items-center justify-between">
-                            <span>图片预览</span>
-                            <div className="flex items-center gap-2">
-                                <Button variant="outline" size="sm" onClick={handleZoomOut}>
-                                    <ZoomOut className="h-4 w-4" />
-                                </Button>
-                                <span className="text-sm text-muted-foreground min-w-[60px] text-center">
-                                    {Math.round(imageScale * 100)}%
-                                </span>
-                                <Button variant="outline" size="sm" onClick={handleZoomIn}>
-                                    <ZoomIn className="h-4 w-4" />
-                                </Button>
-                            </div>
-                        </DialogTitle>
-                    </DialogHeader>
-                    <div className="flex items-center justify-center bg-gray-100 rounded-lg overflow-auto max-h-[70vh] p-4">
-                        {selectedItem && (
-                            <img
-                                src={selectedItem.imageUrl}
-                                alt="Generated"
-                                className="max-w-full transition-transform duration-200"
-                                style={{ transform: `scale(${imageScale})` }}
-                                loading="lazy"
-                            />
-                        )}
-                    </div>
-                </DialogContent>
-            </Dialog>
-
-            {/* 提示词预览模态框 */}
-            <Dialog open={isPromptPreviewOpen} onOpenChange={setIsPromptPreviewOpen}>
-                <DialogContent className="max-w-2xl">
-                    <DialogHeader>
-                        <DialogTitle className="flex items-center justify-between">
-                            <span>完整提示词</span>
-                            <Button
-                                variant="outline"
-                                size="sm"
-                                className="gap-1"
-                                onClick={handleCopyPrompt}
-                            >
-                                {copied ? (
-                                    <>
-                                        <Check className="h-4 w-4 text-green-500" />
-                                        已复制
-                                    </>
-                                ) : (
-                                    <>
-                                        <Copy className="h-4 w-4" />
-                                        复制
-                                    </>
-                                )}
-                            </Button>
-                        </DialogTitle>
-                    </DialogHeader>
-                    <div className="bg-gray-50 p-4 rounded-lg max-h-[60vh] overflow-auto">
-                        <p className="text-sm text-gray-700 whitespace-pre-wrap">
-                            {selectedItem?.prompt}
-                        </p>
-                    </div>
-                </DialogContent>
-            </Dialog>
-
-            {/* 新增/编辑表单对话框 */}
-            <Dialog open={isFormDialogOpen} onOpenChange={setIsFormDialogOpen}>
-                <DialogContent className="max-w-lg">
-                    <DialogHeader>
-                        <DialogTitle>{isEditing ? '编辑文生图数据' : '新增文生图数据'}</DialogTitle>
+                        <DialogTitle>文生图详情</DialogTitle>
                         <DialogDescription>
-                            {isEditing ? '修改现有数据的信息' : '创建新的文生图数据记录'}
+                            查看该对话的所有生成记录
                         </DialogDescription>
                     </DialogHeader>
-                    <form onSubmit={handleSubmit} className="space-y-4">
-                        {!isEditing && (
-                            <div className="space-y-2">
-                                <Label htmlFor="userId">用户ID</Label>
-                                <Input
-                                    id="userId"
-                                    value={formData.userId}
-                                    onChange={(e) => setFormData({ ...formData, userId: e.target.value })}
-                                    placeholder="输入用户ID"
-                                />
-                                {formErrors.userId && (
-                                    <p className="text-sm text-red-500">{formErrors.userId}</p>
-                                )}
+                    {selectedDetail && (
+                        <div className="space-y-6 overflow-auto max-h-[70vh]">
+                            {/* 对话信息 */}
+                            <div className="bg-gray-50 p-4 rounded-lg">
+                                <h3 className="font-medium mb-3">对话信息</h3>
+                                <div className="grid grid-cols-2 gap-4 text-sm">
+                                    <div>
+                                        <span className="text-muted-foreground">用户：</span>
+                                        <span>{selectedDetail.user.username} ({selectedDetail.user.email})</span>
+                                    </div>
+                                    <div>
+                                        <span className="text-muted-foreground">对话标题：</span>
+                                        <span>{selectedDetail.conversation?.title || '未命名对话'}</span>
+                                    </div>
+                                    <div>
+                                        <span className="text-muted-foreground">总生成次数：</span>
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800">
+                                            {selectedDetail.generationCount} 次
+                                        </span>
+                                    </div>
+                                    <div>
+                                        <span className="text-muted-foreground">创建时间：</span>
+                                        <span>{new Date(selectedDetail.createdAt).toLocaleString()}</span>
+                                    </div>
+                                </div>
                             </div>
-                        )}
-                        <div className="space-y-2">
-                            <Label htmlFor="prompt">提示词</Label>
-                            <Textarea
-                                id="prompt"
-                                value={formData.prompt}
-                                onChange={(e) => setFormData({ ...formData, prompt: e.target.value })}
-                                placeholder="输入提示词内容"
-                                rows={4}
-                            />
-                            {formErrors.prompt && (
-                                <p className="text-sm text-red-500">{formErrors.prompt}</p>
-                            )}
+
+                            {/* 生成历史列表 */}
+                            <div>
+                                <h3 className="font-medium mb-3">生成历史 (共 {selectedDetail.generations?.length || 0} 次)</h3>
+                                <div className="space-y-4">
+                                    {selectedDetail.generations?.map((generation, index) => (
+                                        <div key={index} className="border rounded-lg p-4">
+                                            <div className="flex items-start justify-between gap-4">
+                                                <div className="flex-1 space-y-3">
+                                                    <div className="flex items-center gap-2">
+                                                        <span className="text-xs font-medium text-muted-foreground">#{index + 1}</span>
+                                                        <span className="text-xs text-muted-foreground">
+                                                            {new Date(generation.createdAt).toLocaleString()}
+                                                        </span>
+                                                    </div>
+                                                    <div>
+                                                        <span className="text-sm font-medium">提示词：</span>
+                                                        <p className="text-sm text-gray-700 mt-1">{generation.prompt}</p>
+                                                    </div>
+                                                    {/* 用户上传的图片 */}
+                                                    {generation.userImages && generation.userImages.length > 0 && (
+                                                        <div>
+                                                            <span className="text-sm font-medium">用户参考图片：</span>
+                                                            <div className="flex flex-wrap gap-2 mt-1">
+                                                                {generation.userImages.map((userImg, imgIndex) => (
+                                                                    <img
+                                                                        key={imgIndex}
+                                                                        src={userImg}
+                                                                        alt={`用户上传 ${imgIndex + 1}`}
+                                                                        className="w-16 h-16 object-cover rounded cursor-pointer hover:opacity-80 transition-opacity"
+                                                                        onClick={() => handleOpenImagePreview(userImg)}
+                                                                    />
+                                                                ))}
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                                <div className="flex flex-col items-end gap-2">
+                                                    <span className="text-xs text-muted-foreground">AI生成</span>
+                                                    <img
+                                                        src={generation.imageUrl}
+                                                        alt={`Generated ${index + 1}`}
+                                                        className="w-24 h-24 object-cover rounded-lg cursor-pointer hover:opacity-80 transition-opacity"
+                                                        onClick={() => handleOpenImagePreview(generation.imageUrl)}
+                                                    />
+                                                    <Button
+                                                        variant="ghost"
+                                                        size="sm"
+                                                        className="text-destructive hover:text-destructive"
+                                                        onClick={() => handleOpenDeleteGeneration(index)}
+                                                    >
+                                                        <Trash2 className="h-3 w-3 mr-1" />
+                                                        删除
+                                                    </Button>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
                         </div>
-                        <div className="space-y-2">
-                            <Label htmlFor="imageUrl">图片URL</Label>
-                            <Input
-                                id="imageUrl"
-                                value={formData.imageUrl}
-                                onChange={(e) => setFormData({ ...formData, imageUrl: e.target.value })}
-                                placeholder="https://example.com/image.jpg"
-                            />
-                            {formErrors.imageUrl && (
-                                <p className="text-sm text-red-500">{formErrors.imageUrl}</p>
-                            )}
-                        </div>
-                        <DialogFooter>
-                            <Button type="button" variant="outline" onClick={() => setIsFormDialogOpen(false)}>
-                                取消
-                            </Button>
-                            <Button type="submit">
-                                {isEditing ? '保存修改' : '创建'}
-                            </Button>
-                        </DialogFooter>
-                    </form>
+                    )}
                 </DialogContent>
             </Dialog>
+
+            {/* 图片预览对话框 */}
+            <ImagePreviewDialog
+                open={isImagePreviewOpen}
+                onOpenChange={setIsImagePreviewOpen}
+                imageUrl={previewImageUrl}
+            />
         </div>
     );
 }
