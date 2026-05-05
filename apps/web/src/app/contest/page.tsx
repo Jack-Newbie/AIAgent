@@ -402,16 +402,19 @@ function ImagePreview({ src, alt, isOpen, onClose, onComplete }: {
 
   const getCanvasCoordinates = (e: React.MouseEvent | React.Touch): DrawingPoint | null => {
     const canvas = canvasRef.current;
-    const container = containerRef.current;
-    if (!canvas || !container) return null;
+    const img = imageRef.current;
+    if (!canvas || !img) return null;
 
-    const rect = canvas.getBoundingClientRect();
+    // 使用图片元素作为参考，因为图片和canvas是叠加的
+    const imgRect = img.getBoundingClientRect();
 
-    const scaleX = canvas.width / rect.width;
-    const scaleY = canvas.height / rect.height;
+    // 计算相对于图片显示区域的百分比位置
+    const percentX = (e.clientX - imgRect.left) / imgRect.width;
+    const percentY = (e.clientY - imgRect.top) / imgRect.height;
 
-    const x = (e.clientX - rect.left) * scaleX;
-    const y = (e.clientY - rect.top) * scaleY;
+    // 映射到 canvas 实际像素尺寸（与图片自然尺寸相同）
+    const x = percentX * canvas.width;
+    const y = percentY * canvas.height;
 
     return { x, y };
   };
